@@ -3,7 +3,6 @@ package dash.data;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.sql.*;
 
@@ -20,11 +19,7 @@ public class GlobalSettingsManager {
 
     private void initDatabase() {
         try {
-            File dir = dataFolder.toFile();
-            if (!dir.exists()) dir.mkdirs();
-
-            File dbFile = new File(dir, "globaldata.db");
-            connection = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
+            connection = SqliteConnections.open(dataFolder, "globaldata.db");
 
             try (Statement stmt = connection.createStatement()) {
                 stmt.execute("""

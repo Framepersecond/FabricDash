@@ -1,11 +1,10 @@
 package dash.data;
 
 import dash.FabricDash;
-import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.sql.*;
 import java.util.ArrayList;
@@ -19,6 +18,7 @@ public class PlayerDataManager {
     private static final Logger logger = LoggerFactory.getLogger(PlayerDataManager.class);
     private final Path dataFolder;
     private Connection connection;
+    private volatile boolean closing;
     private final ConcurrentHashMap<UUID, Long> sessionStartTimes = new ConcurrentHashMap<>();
 
     public PlayerDataManager(Path dataFolder) {
@@ -26,19 +26,15 @@ public class PlayerDataManager {
         initDatabase();
 
         if (FabricDash.getServer() != null) {
-            for (ServerPlayerEntity p : FabricDash.getServer().getPlayerManager().getPlayerList()) {
-                sessionStartTimes.put(p.getUuid(), System.currentTimeMillis());
+            for (ServerPlayer p : FabricDash.getServer().getPlayerList().getPlayers()) {
+                sessionStartTimes.put(p.getUUID(), System.currentTimeMillis());
             }
         }
     }
 
     private void initDatabase() {
         try {
-            File dir = dataFolder.toFile();
-            if (!dir.exists()) dir.mkdirs();
-
-            File dbFile = new File(dir, "playerdata.db");
-            connection = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
+            connection = SqliteConnections.open(dataFolder, "playerdata.db");
 
             try (Statement stmt = connection.createStatement()) {
                 stmt.execute("""
@@ -82,9 +78,10 @@ public class PlayerDataManager {
     }
 
     public void close() {
+        closing = true;
         if (FabricDash.getServer() != null) {
-            for (ServerPlayerEntity p : FabricDash.getServer().getPlayerManager().getPlayerList()) {
-                recordPlayerLeave(p.getUuid(), p.getName().getString());
+            for (ServerPlayer p : FabricDash.getServer().getPlayerList().getPlayers()) {
+                recordPlayerLeave(p.getUUID(), p.getName().getString());
             }
         }
 
@@ -97,7 +94,7 @@ public class PlayerDataManager {
     }
 
     /**
-     * Called from ServerPlayConnectionEvents.JOIN handler.
+     * Called from the NeoForge player login event.
      */
     public void onPlayerJoin(UUID uuid, String name, String ip) {
         long now = System.currentTimeMillis();
@@ -132,7 +129,7 @@ public class PlayerDataManager {
     }
 
     /**
-     * Called from ServerPlayConnectionEvents.DISCONNECT handler.
+     * Called from the NeoForge player logout event.
      */
     public void onPlayerQuit(UUID uuid, String name) {
         recordPlayerLeave(uuid, name);
@@ -146,7 +143,7 @@ public class PlayerDataManager {
         long now = System.currentTimeMillis();
         long sessionDuration = now - joinTime;
 
-        CompletableFuture.runAsync(() -> {
+        Runnable leaveWrite = () -> {
             try {
                 try (PreparedStatement stmt = connection.prepareStatement(
                         "UPDATE sessions SET leave_time = ? WHERE id = (SELECT id FROM sessions WHERE uuid = ? AND leave_time IS NULL ORDER BY join_time DESC LIMIT 1)")) {
@@ -163,7 +160,17 @@ public class PlayerDataManager {
                 }
             } catch (SQLException ignored) {
             }
-        });
+        };
+        // While closing, the connection is about to be closed: write inline so the last sessions are not lost.
+        if (closing) {
+            leaveWrite.run();
+            return;
+        }
+        try {
+            CompletableFuture.runAsync(leaveWrite);
+        } catch (RuntimeException ex) {
+            leaveWrite.run();
+        }
     }
 
     public PlayerInfo getPlayerInfo(String uuidOrName) {
@@ -205,6 +212,21 @@ public class PlayerDataManager {
         } catch (SQLException ignored) {
         }
         return sessions;
+    }
+
+    public int getSessionCount(String uuid) {
+        try {
+            try (PreparedStatement stmt = connection.prepareStatement("SELECT COUNT(*) FROM sessions WHERE uuid = ?")) {
+                stmt.setString(1, uuid);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getInt(1);
+                    }
+                }
+            }
+        } catch (SQLException ignored) {
+        }
+        return 0;
     }
 
     public List<NoteInfo> getPlayerNotes(String uuid) {
@@ -272,6 +294,53 @@ public class PlayerDataManager {
         }
         return players;
     }
+
+    public List<PlayerInfo> searchPlayers(String q, int limit, int offset) {
+        List<PlayerInfo> players = new ArrayList<>();
+        try {
+            String sql = "SELECT * FROM players WHERE name LIKE ? OR uuid LIKE ? ORDER BY last_join DESC LIMIT ? OFFSET ?";
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                stmt.setString(1, "%" + q + "%");
+                stmt.setString(2, "%" + q + "%");
+                stmt.setInt(3, limit);
+                stmt.setInt(4, offset);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        players.add(new PlayerInfo(
+                                rs.getString("uuid"),
+                                rs.getString("name"),
+                                rs.getLong("first_join"),
+                                rs.getLong("last_join"),
+                                rs.getLong("total_playtime")));
+                    }
+                }
+            }
+        } catch (SQLException ignored) {
+        }
+        return players;
+    }
+
+    public int getPlayerCount(String q) {
+        try {
+            String sql = (q == null || q.isBlank()) 
+                ? "SELECT COUNT(*) FROM players" 
+                : "SELECT COUNT(*) FROM players WHERE name LIKE ? OR uuid LIKE ?";
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                if (q != null && !q.isBlank()) {
+                    stmt.setString(1, "%" + q + "%");
+                    stmt.setString(2, "%" + q + "%");
+                }
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (rs.next()) {
+                        return rs.getInt(1);
+                    }
+                }
+            }
+        } catch (SQLException ignored) {
+        }
+        return 0;
+    }
+
 
     public record PlayerInfo(String uuid, String name, long firstJoin, long lastJoin, long totalPlaytime) {
         public String getFormattedPlaytime() {

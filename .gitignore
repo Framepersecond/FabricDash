@@ -1,0 +1,13 @@
+.idea/
+.vscode/
+.gradle/
+.tmp/
+build/
+target/
+run/
+logs/
+*.iml
+*.db
+*.bak*
+._*
+.env

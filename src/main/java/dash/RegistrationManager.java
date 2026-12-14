@@ -4,6 +4,7 @@ import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.Locale;
 
 public class RegistrationManager {
 
@@ -35,7 +36,7 @@ public class RegistrationManager {
     public RegistrationCode validateAndConsume(String code) {
         cleanExpiredCodes();
 
-        RegistrationCode regCode = pendingCodes.remove(code.toUpperCase());
+        RegistrationCode regCode = pendingCodes.remove(code.toUpperCase(Locale.ROOT));
         if (regCode == null) {
             return null;
         }
@@ -49,7 +50,7 @@ public class RegistrationManager {
 
     public boolean isValidCode(String code) {
         cleanExpiredCodes();
-        RegistrationCode regCode = pendingCodes.get(code.toUpperCase());
+        RegistrationCode regCode = pendingCodes.get(code.toUpperCase(Locale.ROOT));
         if (regCode == null)
             return false;
         return System.currentTimeMillis() - regCode.createdAt() <= CODE_EXPIRY_MS;

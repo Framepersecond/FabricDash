@@ -1,30 +1,65 @@
 package dash.web;
 
 import dash.FabricDash;
+import dash.FeatureFlags;
 import dash.GithubUpdater;
+import dash.data.PlayerDataManager;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
+/**
+ * Material 3 Expressive app shell (navigation rail/drawer, header with search and live status strip,
+ * quick actions, snackbar/dialog hosts) shared by every page. Layout and motion follow the
+ * "Dash M3 Expressive v2" design.
+ */
 public class HtmlTemplate {
 
+    /** icon, label, path, permission, group, shown-in-rail. Drawer order follows the design's NAV list. */
     private static final String[][] NAV_ITEMS = {
-            { "home", "Dashboard", "/", "dash.web.stats.read" },
-            { "terminal", "Console", "/console", "dash.web.console.read" },
-            { "group", "Players", "/players", "dash.web.players.read" },
-            { "folder", "Files", "/files", "dash.web.files.read" },
-            { "extension", "Mods", "/plugins", "dash.web.plugins.read" },
-            { "manage_accounts", "Users", "/users", "dash.web.users.manage" },
-            { "menu_book", "Permissions", "/permissions", "dash.web.users.manage" },
-            { "settings", "Settings", "/settings", "dash.web.settings.read" },
-            { "receipt_long", "Audit Log", "/audit", "dash.web.audit.read" },
-            { "schedule", "Tasks", "/scheduled-tasks", "dash.web.tasks.read" },
-            { "system_update", "Updates", "/updates", "dash.web.settings.read" },
-            { "tune", "Mod Settings", "/plugin-settings", "dash.web.pluginsettings.read" }
+            { "home", "Dashboard", "/", "dash.web.stats.read", "Operate", "1" },
+            { "neurology", "Intelligence", "/intelligence", "dash.web.intelligence.read", "Operate", "1" },
+            { "terminal", "Console", "/console", "dash.web.console.read", "Operate", "1" },
+            { "query_stats", "Graphs", "/graphs", "dash.web.stats.read", "Operate", "1" },
+            { "shield", "Guardian", "/guardian", "dash.web.guardian.read", "Operate", "1" },
+            { "group", "Players", "/players", "dash.web.players.read", "Community", "1" },
+            { "support_agent", "Tickets", "/staff", "dash.web.stats.read", "Community", "0" },
+            { "campaign", "Notifications", "/notifications", "dash.web.pluginsettings.read", "Community", "0" },
+            { "folder", "Files", "/files", "dash.web.files.read", "Server", "1" },
+            { "extension", "Mods", "/plugins", "dash.web.plugins.read", "Server", "1" },
+            { "settings", "Minecraft Settings", "/settings", "dash.web.settings.read", "Server", "1", "Settings" },
+            { "stethoscope", "Maintenance", "/maintenance", "dash.web.settings.read", "Server", "0" },
+            { "schedule", "Tasks", "/scheduled-tasks", "dash.web.tasks.read", "Server", "0" },
+            { "system_update", "Updates", "/updates", "dash.web.settings.read", "Server", "0" },
+            { "manage_accounts", "Users", "/users", "dash.web.users.manage", "Admin", "0" },
+            { "menu_book", "Permissions", "/permissions", "dash.web.users.manage", "Admin", "0" },
+            { "tune", "Mod Settings", "/plugin-settings", "dash.web.pluginsettings.read", "Admin", "0" },
+            { "receipt_long", "Audit Log", "/audit", "dash.web.audit.read", "Admin", "0" }
     };
+    private static final String[] NAV_GROUPS = { "Operate", "Community", "Server", "Admin" };
+
+    /** Platform words used in shared page copy. */
+    public static final String PLUGIN_WORD = "Mod";
+    public static final String PLUGINS_WORD = "Mods";
 
     private static final ThreadLocal<Set<String>> UI_PERMISSIONS = ThreadLocal.withInitial(Set::of);
     private static final ThreadLocal<Boolean> UI_BRIDGE_USER = ThreadLocal.withInitial(() -> false);
     private static final ThreadLocal<String> UI_BRIDGE_MASTER_URL = ThreadLocal.withInitial(() -> "");
+    private static final ThreadLocal<String> UI_LANGUAGE = ThreadLocal.withInitial(() -> I18n.DEFAULT_LANGUAGE);
+    private static final ThreadLocal<String> UI_USER = ThreadLocal.withInitial(() -> "");
+
+    /** Header/route overrides for pages that are not top-level (player profile, editors). */
+    public record Header(String route, String title, String crumb, String backHref) {
+    }
 
     public static void setUiPermissions(Set<String> permissions) {
         UI_PERMISSIONS.set(permissions == null ? Set.of() : permissions);
@@ -42,6 +77,42 @@ public class HtmlTemplate {
     public static void clearBridgeContext() {
         UI_BRIDGE_USER.remove();
         UI_BRIDGE_MASTER_URL.remove();
+    }
+
+    private static final ThreadLocal<String> UI_LANGUAGE_PREF = ThreadLocal.withInitial(() -> I18n.AUTO);
+
+    /** The language preference as saved (may be "auto"), as opposed to the resolved language. */
+    public static void setUiLanguagePreference(String pref) {
+        UI_LANGUAGE_PREF.set(I18n.normalizePreference(pref));
+    }
+
+    public static String currentUiLanguagePreference() {
+        return UI_LANGUAGE_PREF.get();
+    }
+
+    public static void setUiLanguage(String code) {
+        UI_LANGUAGE.set(I18n.normalize(code));
+    }
+
+    public static void clearUiLanguage() {
+        UI_LANGUAGE.remove();
+        UI_LANGUAGE_PREF.remove();
+    }
+
+    public static String currentUiLanguage() {
+        return UI_LANGUAGE.get();
+    }
+
+    public static void setUiUser(String username) {
+        UI_USER.set(username == null ? "" : username.trim());
+    }
+
+    public static void clearUiUser() {
+        UI_USER.remove();
+    }
+
+    public static String currentUiUser() {
+        return UI_USER.get();
     }
 
     public static boolean can(String permission) {
@@ -66,361 +137,632 @@ public class HtmlTemplate {
         return false;
     }
 
-    public static String head(String title) {
-        return "<!DOCTYPE html>\n" +
-                "<html class=\"dark\" lang=\"en\"><head>\n" +
-                "<meta charset=\"utf-8\"/>\n" +
-                "<meta content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0\" name=\"viewport\"/>\n" +
-                "<title>" + title + " - Dash Admin</title>\n" +
-                "<link href=\"https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&display=swap\" rel=\"stylesheet\"/>\n"
-                +
-                "<link href=\"https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap\" rel=\"stylesheet\"/>\n"
-                +
-                "<script src=\"https://cdn.tailwindcss.com?plugins=forms,container-queries\"></script>\n" +
-                "<script src=\"https://cdn.jsdelivr.net/npm/chart.js\"></script>\n" +
-                "<script>\n" +
-                "tailwind.config = {\n" +
-                "  darkMode: 'class',\n" +
-                "  theme: {\n" +
-                "    extend: {\n" +
-                "      colors: {\n" +
-                "        'primary': '#22d3ee',\n" +
-                "        'accent': '#10b981',\n" +
-                "        'background-dark': '#0f172a',\n" +
-                "        'glass-border': 'rgba(255, 255, 255, 0.08)',\n" +
-                "        'glass-surface': 'rgba(255, 255, 255, 0.03)',\n" +
-                "        'glass-highlight': 'rgba(255, 255, 255, 0.08)',\n" +
-                "      },\n" +
-                "      fontFamily: {\n" +
-                "        'display': ['Inter', 'sans-serif'],\n" +
-                "        'mono': ['JetBrains Mono', 'monospace'],\n" +
-                "      },\n" +
-                "      boxShadow: {\n" +
-                "        'glow-primary': '0 0 20px -5px rgba(13, 204, 242, 0.4)',\n" +
-                "        'glow-danger': '0 0 20px -5px rgba(244, 63, 94, 0.4)',\n" +
-                "      },\n" +
-                "      backgroundImage: {\n" +
-                "        'deep-space': 'radial-gradient(circle at 50% 0%, #1e293b 0%, #0f172a 40%, #020617 100%)',\n" +
-                "      }\n" +
-                "    },\n" +
-                "  },\n" +
-                "}\n" +
-                "</script>\n" +
-                "<style>\n" +
-                "* { box-sizing: border-box; }\n" +
-                "body { margin: 0; padding: 0; font-family: sans-serif; overflow-x: hidden; }\n" +
-                ".app-shell { display: flex; min-height: 100vh; width: 100%; }\n" +
-                ".sidebar { flex-shrink: 0; width: 260px; }\n" +
-                ".content { flex-grow: 1; min-width: 0; background: #0f172a; }\n" +
-                ".page-shell { width: 95%; max-width: 1200px; margin: 0 auto; }\n" +
-                ".sidebar-overlay { display: none; }\n" +
-                ".console-scrollbar::-webkit-scrollbar { width: 6px; }\n" +
-                ".console-scrollbar::-webkit-scrollbar-track { background: transparent; }\n" +
-                ".console-scrollbar::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 9999px; }\n"
-                +
-                ".console-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.2); }\n" +
-                ".pixelated { image-rendering: pixelated; image-rendering: crisp-edges; }\n" +
-                "@media (max-width: 768px) {\n" +
-                "  .sidebar { position: fixed; top: 0; left: 0; height: 100vh; z-index: 50; transform: translateX(-100%); transition: transform 0.2s ease; display: flex; }\n"
-                +
-                "  body.sidebar-open .sidebar { transform: translateX(0); }\n" +
-                "  .sidebar-overlay { display: block; position: fixed; inset: 0; background: rgba(2, 6, 23, 0.55); opacity: 0; pointer-events: none; transition: opacity 0.2s ease; z-index: 40; }\n"
-                +
-                "  body.sidebar-open .sidebar-overlay { opacity: 1; pointer-events: auto; }\n" +
-                "  .content { width: 100%; }\n" +
-                "}\n" +
-                "@keyframes dashToastIn{from{opacity:0;transform:translateX(100%)}to{opacity:1;transform:translateX(0)}}\n" +
-                "@keyframes dashToastOut{from{opacity:1;transform:translateX(0)}to{opacity:0;transform:translateX(100%)}}\n" +
-                ".dash-toast-in{animation:dashToastIn .35s cubic-bezier(.16,1,.3,1) forwards}\n" +
-                ".dash-toast-out{animation:dashToastOut .25s cubic-bezier(.4,0,1,1) forwards}\n"
-                +
-                "</style>\n" +
-                "<script>\n" +
-                "window.showToast=function(msg,type){\n" +
-                "  var host=document.getElementById('dash-toast-host');\n" +
-                "  if(!host){host=document.createElement('div');host.id='dash-toast-host';\n" +
-                "  host.className='fixed top-4 right-4 z-[100] flex flex-col gap-2 pointer-events-none';\n" +
-                "  document.body.appendChild(host);}\n" +
-                "  var t=document.createElement('div'),ok=type==='success';\n" +
-                "  t.className='pointer-events-auto min-w-[220px] max-w-sm rounded-xl border px-4 py-3 text-sm font-medium shadow-2xl backdrop-blur-xl dash-toast-in '+(ok?'bg-emerald-500/20 text-emerald-300 border-emerald-500/30':'bg-rose-500/20 text-rose-300 border-rose-500/30');\n" +
-                "  t.textContent=msg;\n" +
-                "  host.appendChild(t);\n" +
-                "  setTimeout(function(){t.classList.remove('dash-toast-in');t.classList.add('dash-toast-out');},3000);\n" +
-                "  setTimeout(function(){t.remove();},3300);\n" +
-                "};\n" +
-                "(function(){\n" +
-                "  var allowUnloadLogout=true;\n" +
-                "  document.addEventListener('click',function(e){\n" +
-                "    var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;\n" +
-                "    if(!a)return;var h=a.getAttribute('href')||'';\n" +
-                "    if(h.charAt(0)!=='#'&&h.indexOf('javascript:')!==0){allowUnloadLogout=false;}\n" +
-                "  },true);\n" +
-                "  document.addEventListener('submit',function(){allowUnloadLogout=false;},true);\n" +
-                "  window.addEventListener('beforeunload',function(e){\n" +
-                "    if(e&&e.target&&e.target.activeElement&&e.target.activeElement.tagName==='A')return;\n" +
-                "    if(allowUnloadLogout&&navigator.sendBeacon){navigator.sendBeacon('/api/logout');}\n" +
-                "  });\n" +
-                "})();\n" +
-                "document.addEventListener('click',function(e){\n" +
-                "  if(e.target.closest&&e.target.closest('#mobile-menu-toggle')){document.body.classList.toggle('sidebar-open');}\n" +
-                "  if(e.target.closest&&e.target.closest('#sidebar-overlay')){document.body.classList.remove('sidebar-open');}\n" +
-                "});\n" +
-                "(function(){\n" +
-                "  var busy=false;\n" +
-                "  function spaNav(url,push){\n" +
-                "    if(busy)return;\n" +
-                "    var el=document.getElementById('dash-content');\n" +
-                "    if(!el){window.location.href=url;return;}\n" +
-                "    busy=true;\n" +
-                "    if(window._dashStatsTimer){clearInterval(window._dashStatsTimer);window._dashStatsTimer=null;}\n" +
-                "    if(window._dashPageTimer){clearInterval(window._dashPageTimer);window._dashPageTimer=null;}\n" +
-                "    if(window._dashPageTimer2){clearInterval(window._dashPageTimer2);window._dashPageTimer2=null;}\n" +
-                "    el.style.transition='opacity 0.18s cubic-bezier(0.4,0,0.2,1),transform 0.18s cubic-bezier(0.4,0,0.2,1)';\n" +
-                "    el.style.opacity='0';el.style.transform='translateX(-30px)';\n" +
-                "    setTimeout(function(){\n" +
-                "      fetch(url,{credentials:'same-origin'}).then(function(r){\n" +
-                "        if(r.redirected){window.location.href=r.url;return null;}\n" +
-                "        if(!r.ok)throw new Error(r.status);\n" +
-                "        return r.text();\n" +
-                "      }).then(function(html){\n" +
-                "        if(!html){busy=false;return;}\n" +
-                "        var doc=new DOMParser().parseFromString(html,'text/html');\n" +
-                "        var nc=doc.getElementById('dash-content');\n" +
-                "        if(!nc){window.location.href=url;return;}\n" +
-                "        el.innerHTML=nc.innerHTML;\n" +
-                "        var scripts=el.querySelectorAll('script');\n" +
-                "        for(var i=0;i<scripts.length;i++){var o=scripts[i];\n" +
-                "          if(o.src){var s=document.createElement('script');s.src=o.src;o.parentNode.replaceChild(s,o);}\n" +
-                "          else{try{(0,eval)(o.textContent);}catch(ex){console.warn('[Dash SPA]',ex);}o.remove();}}\n" +
-                "        updateNav(url);\n" +
-                "        el.style.transition='none';el.style.opacity='0';el.style.transform='translateX(30px)';\n" +
-                "        el.offsetHeight;\n" +
-                "        el.style.transition='opacity 0.28s cubic-bezier(0,0,0.2,1),transform 0.28s cubic-bezier(0,0,0.2,1)';\n" +
-                "        el.style.opacity='1';el.style.transform='translateX(0)';\n" +
-                "        setTimeout(function(){el.style.transition='';el.style.transform='';el.style.opacity='';busy=false;},300);\n" +
-                "        el.scrollTop=0;document.body.classList.remove('sidebar-open');\n" +
-                "        var tt=doc.querySelector('title');if(tt)document.title=tt.textContent;\n" +
-                "        if(push!==false)history.pushState(null,'',url);\n" +
-                "      }).catch(function(){busy=false;window.location.href=url;});\n" +
-                "    },180);\n" +
-                "  }\n" +
-                "  function updateNav(url){\n" +
-                "    var p;try{p=new URL(url,location.origin).pathname;}catch(e){return;}\n" +
-                "    var links=document.querySelectorAll('.dash-sidebar a[href]');\n" +
-                "    var ac=['bg-primary/20','text-primary','border-primary/30'];\n" +
-                "    var ic=['text-slate-400','border-transparent','hover:bg-white/5','hover:text-white'];\n" +
-                "    for(var i=0;i<links.length;i++){var a=links[i],lp=a.getAttribute('href');\n" +
-                "      var active=lp==='/'?p==='/':p===lp||p.indexOf(lp+'/')===0;\n" +
-                "      for(var j=0;j<ac.length;j++){if(active)a.classList.add(ac[j]);else a.classList.remove(ac[j]);}\n" +
-                "      for(var j=0;j<ic.length;j++){if(active)a.classList.remove(ic[j]);else a.classList.add(ic[j]);}\n" +
-                "    }\n" +
-                "  }\n" +
-                "  document.addEventListener('click',function(e){\n" +
-                "    var a=e.target.closest?e.target.closest('a[href]'):null;\n" +
-                "    if(!a)return;var h=a.getAttribute('href');\n" +
-                "    if(!h||h.charAt(0)!=='/'||h.indexOf('/api/')===0)return;\n" +
-                "    if(a.hasAttribute('download')||a.getAttribute('target')==='_blank')return;\n" +
-                "    e.preventDefault();spaNav(h,true);\n" +
-                "  });\n" +
-                "  window.addEventListener('popstate',function(){spaNav(location.pathname+location.search,false);});\n" +
-                "  window.dashNavigate=spaNav;\n" +
-                "})();\n" +
-                "</script>\n" +
-                "</head>\n";
+    // ------------------------------------------------------------------ platform facts
+
+    /** Server software chip on the dashboard hero, e.g. "Paper 1.21.3". */
+    public static String platformLabel() {
+        String version = ModPlatform.minecraftVersion();
+        return version.isBlank() ? ModPlatform.loaderName() : ModPlatform.loaderName() + " " + version;
     }
 
-    public static String bodyStart(String currentPath) {
-        StringBuilder nav = new StringBuilder();
-        for (String[] item : NAV_ITEMS) {
-            String icon = item[0];
-            String label = item[1];
-            String path = item[2];
-            String requiredPermission = item[3];
-            if (!can(requiredPermission)) {
-                continue;
-            }
-            boolean active = path.equals(currentPath);
-
-            String activeClass = active
-                    ? "bg-primary/20 text-primary border-primary/30"
-                    : "text-slate-400 border-transparent hover:bg-white/5 hover:text-white";
-
-            nav.append("<a href=\"").append(path)
-                    .append("\" class=\"flex items-center gap-3 px-4 py-3 rounded-xl border ").append(activeClass)
-                    .append(" transition-all\">\n")
-                    .append("<span class=\"material-symbols-outlined text-[20px]\">").append(icon).append("</span>\n")
-                    .append("<span class=\"text-sm font-medium\">").append(label).append("</span>");
-
-            if ("/updates".equals(path) && isUpdateAvailableForBadge()) {
-                nav.append("<span class=\"bg-red-500 w-2 h-2 rounded-full ml-2 animate-pulse\"></span>");
-            }
-
-            nav.append("\n")
-                    .append("</a>\n");
-        }
-
-        boolean showBackToNeoDash = Boolean.TRUE.equals(UI_BRIDGE_USER.get());
-        String configuredMasterUrl = UI_BRIDGE_MASTER_URL.get();
-        String backHref = (configuredMasterUrl == null || configuredMasterUrl.isBlank()) ? "/" : configuredMasterUrl;
-        String backToNeoDashHtml = showBackToNeoDash
-                ? "<a href=\"" + escapeHtml(backHref)
-                        + "\" class=\"mb-3 flex items-center gap-3 px-4 py-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 transition-all\">\n"
-                        + "<span class=\"material-symbols-outlined text-[20px]\">arrow_back</span>\n"
-                        + "<span class=\"text-sm font-semibold\">Back to NeoDash</span>\n"
-                        + "</a>\n"
-                : "";
-
-        return "<body class=\"app-shell bg-deep-space text-slate-200 font-display min-h-screen overflow-y-auto selection:bg-primary/30 selection:text-white\">\n"
-                +
-                "<nav class=\"sidebar dash-sidebar w-64 flex-shrink-0 flex flex-col min-h-screen bg-gray-900 backdrop-blur-xl border-r border-glass-border p-4\">\n"
-                +
-                "<div class=\"flex items-center gap-2 px-4 py-4 mb-4\">\n" +
-                "<span class=\"material-symbols-outlined text-primary text-[28px]\">dashboard</span>\n" +
-                "<span class=\"text-lg font-bold text-white\">Dash</span>\n" +
-                "</div>\n" +
-                "<div class=\"flex flex-col gap-1 flex-1\">\n" +
-                nav.toString() +
-                "</div>\n" +
-                "<div class=\"mt-auto pt-4 border-t border-white/5\">\n" +
-                backToNeoDashHtml +
-                "<form action='/action' method='post'>\n" +
-                "<input type='hidden' name='action' value='logout'>\n" +
-                "<button class=\"w-full flex items-center gap-3 px-4 py-3 rounded-xl text-slate-400 hover:bg-rose-500/10 hover:text-rose-400 transition-all\">\n"
-                +
-                "<span class=\"material-symbols-outlined text-[20px]\">logout</span>\n" +
-                "<span class=\"text-sm font-medium\">Logout</span>\n" +
-                "</button>\n" +
-                "</form>\n" +
-                "</div>\n" +
-                "</nav>\n" +
-                "<div id=\"sidebar-overlay\" class=\"sidebar-overlay\"></div>\n" +
-                "<div id=\"dash-content\" class=\"flex-1 flex flex-col h-screen overflow-y-auto overflow-x-hidden w-full pb-24\">\n" +
-                "<div class=\"md:hidden sticky top-0 z-30 flex items-center gap-3 px-4 py-3 border-b border-white/10 bg-slate-900/95 backdrop-blur\">\n"
-                +
-                "<button id=\"mobile-menu-toggle\" type=\"button\" class=\"h-9 w-9 rounded-lg border border-white/15 text-slate-200 flex items-center justify-center\">\n"
-                +
-                "<span class=\"material-symbols-outlined text-[20px]\">menu</span>\n" +
-                "</button>\n" +
-                "<span class=\"text-sm font-semibold text-slate-100\">Dash</span>\n" +
-                "</div>\n";
-    }
-
-    public static String bodyEnd() {
-        return "</div>\n</body></html>";
-    }
-
-    public static String page(String title, String currentPath, String content) {
-        return head(title) + bodyStart(currentPath) + content + bodyEnd();
-    }
-
-    public static String authPage(String title, String content) {
-        return head(title) +
-                "<body class=\"bg-deep-space text-slate-200 font-display min-h-screen flex items-center justify-center px-4\">\n" +
-                "<div class=\"absolute inset-0 bg-[radial-gradient(circle_at_20%_20%,rgba(14,165,233,0.15),transparent_28%),radial-gradient(circle_at_80%_0%,rgba(56,189,248,0.1),transparent_32%)]\"></div>\n"
-                +
-                "<div class=\"relative z-10 page-shell w-full max-w-md\">\n" +
-                content +
-                "</div>\n" +
-                "</body></html>";
-    }
-
-    public static String statsHeader() {
-        String serverActions = "";
-        if (can("dash.web.server.control")) {
-            serverActions = "<form action='/action' method='post' style='display:inline'><input type='hidden' name='action' value='restart'>\n"
-                    +
-                    "<button class=\"flex items-center gap-2 px-6 py-3 rounded-full bg-primary/10 border border-primary/20 text-primary hover:bg-primary hover:text-black hover:shadow-glow-primary transition-all duration-300 group\">\n"
-                    +
-                    "<span class=\"material-symbols-outlined text-[20px] group-hover:animate-spin\">refresh</span>\n"
-                    +
-                    "<span class=\"text-sm font-semibold\">Restart</span>\n" +
-                    "</button></form>\n" +
-                    "<form action='/action' method='post' style='display:inline' onsubmit=\"return confirm('STOP SERVER?');\">\n"
-                    +
-                    "<input type='hidden' name='action' value='stop'>\n" +
-                    "<button class=\"flex items-center gap-2 px-6 py-3 rounded-full bg-rose-500/10 border border-rose-500/20 text-rose-400 hover:bg-rose-600 hover:text-white hover:shadow-glow-danger transition-all duration-300\">\n"
-                    +
-                    "<span class=\"material-symbols-outlined text-[20px]\">power_settings_new</span>\n" +
-                    "<span class=\"text-sm font-semibold\">Stop</span>\n" +
-                    "</button></form>\n";
-        }
-
-        return "<header class=\"w-full px-6 py-4 flex-shrink-0\">\n" +
-                "<div class=\"flex flex-wrap gap-4\">\n" +
-                "<div class=\"group flex-1 min-w-[220px] flex items-center justify-between p-4 rounded-2xl bg-glass-surface backdrop-blur-xl border border-glass-border hover:bg-glass-highlight transition-all duration-300\">\n"
-                +
-                "<div class=\"flex flex-col gap-1\">\n" +
-                "<span class=\"text-xs font-medium text-slate-400 uppercase tracking-wider\">Server Uptime</span>\n" +
-                "<span id=\"uptime-val\" class=\"text-xl font-bold text-white tracking-tight\">--</span>\n" +
-                "</div>\n" +
-                "<div class=\"h-10 w-10 rounded-full bg-emerald-500/10 flex items-center justify-center text-emerald-400 group-hover:scale-110 transition-transform\">\n"
-                +
-                "<span class=\"material-symbols-outlined text-[20px]\">dns</span>\n" +
-                "</div>\n" +
-                "</div>\n" +
-                "<div class=\"group flex-1 min-w-[220px] flex items-center justify-between p-4 rounded-2xl bg-glass-surface backdrop-blur-xl border border-glass-border hover:bg-glass-highlight transition-all duration-300\">\n"
-                +
-                "<div class=\"flex flex-col gap-1\">\n" +
-                "<span class=\"text-xs font-medium text-slate-400 uppercase tracking-wider\">TPS</span>\n" +
-                "<span id=\"tps-val\" class=\"text-xl font-bold text-white tracking-tight\">--</span>\n" +
-                "</div>\n" +
-                "<div class=\"h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center text-primary group-hover:scale-110 transition-transform\">\n"
-                +
-                "<span class=\"material-symbols-outlined text-[20px]\">speed</span>\n" +
-                "</div>\n" +
-                "</div>\n" +
-                "<div class=\"group flex-1 min-w-[220px] flex items-center justify-between p-4 rounded-2xl bg-glass-surface backdrop-blur-xl border border-glass-border hover:bg-glass-highlight transition-all duration-300\">\n"
-                +
-                "<div class=\"flex flex-col gap-1\">\n" +
-                "<span class=\"text-xs font-medium text-slate-400 uppercase tracking-wider\">RAM Usage</span>\n" +
-                "<span id=\"ram-val\" class=\"text-xl font-bold text-white tracking-tight\">--</span>\n" +
-                "</div>\n" +
-                "<div class=\"h-10 w-10 rounded-full bg-amber-500/10 flex items-center justify-center text-amber-400 group-hover:scale-110 transition-transform\">\n"
-                +
-                "<span class=\"material-symbols-outlined text-[20px]\">memory</span>\n" +
-                "</div>\n" +
-                "</div>\n" +
-                "<div class=\"flex-1 min-w-[220px] flex items-center justify-start lg:justify-end gap-3 pl-0 lg:pl-4\">\n" +
-                serverActions +
-                "</div>\n" +
-                "</div>\n" +
-                "</header>\n";
-    }
-
-    public static String statsScript() {
-        return "<script>\n" +
-                "if(window._dashStatsTimer){clearInterval(window._dashStatsTimer);window._dashStatsTimer=null;}\n" +
-                "function pollStats() {\n" +
-                "  fetch('/api/stats').then(r => r.json()).then(d => {\n" +
-                "    if(d.error) return;\n" +
-                "    var e;\n" +
-                "    e=document.getElementById('tps-val'); if(e) e.innerText = d.tps.toFixed(1);\n" +
-                "    e=document.getElementById('ram-val'); if(e) e.innerText = d.ram_used + ' / ' + d.ram_max + ' MB';\n" +
-                "    e=document.getElementById('uptime-val'); if(e) e.innerText = d.uptime;\n" +
-                "  }).catch(function(){});\n" +
-                "}\n" +
-                "window._dashStatsTimer = setInterval(pollStats, 2000);\n" +
-                "pollStats();\n" +
-                "</script>\n";
-    }
-
-    private static String escapeHtml(String text) {
-        if (text == null) {
+    public static String dashVersion() {
+        try {
+            String version = FabricDash.getModVersion();
+            return version == null ? "" : version;
+        } catch (Throwable ignored) {
             return "";
         }
-        return text.replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;");
+    }
+
+    /** Short server name for the dashboard crumb and the boot splash (first MOTD line, codes stripped). */
+    public static String serverLabel() {
+        try {
+            MinecraftServer server = FabricDash.getServer();
+            String motd = M3.stripFormatting(server == null ? "" : server.getMotd()).replace("\r", "");
+            int nl = motd.indexOf('\n');
+            if (nl >= 0) {
+                motd = motd.substring(0, nl);
+            }
+            motd = motd.trim();
+            if (motd.length() > 40) {
+                motd = motd.substring(0, 40).trim() + "…";
+            }
+            return motd.isEmpty() ? "Minecraft server" : motd;
+        } catch (Throwable ignored) {
+            return "Minecraft server";
+        }
+    }
+
+    /** Address players use to join (config server-ip, then the bound IP, then localhost). */
+    public static String serverAddress() {
+        String host = "";
+        MinecraftServer server = null;
+        try {
+            server = FabricDash.getServer();
+            host = FabricDash.getConfig().getString("server-ip", "");
+            if ((host == null || host.isBlank()) && server != null) {
+                host = server.getLocalIp();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (host == null || host.isBlank()) {
+            host = "localhost";
+        }
+        int port = 25565;
+        try {
+            if (server != null && server.getPort() > 0) {
+                port = server.getPort();
+            }
+        } catch (Throwable ignored) {
+        }
+        return port == 25565 ? host.trim() : host.trim() + ":" + port;
+    }
+
+    public static int maxPlayers() {
+        try {
+            MinecraftServer server = FabricDash.getServer();
+            return server == null ? 0 : server.getMaxPlayers();
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     private static boolean isUpdateAvailableForBadge() {
         try {
             GithubUpdater updater = FabricDash.getGithubUpdater();
-            return updater != null && updater.isEnabled() && updater.isUpdateAvailable();
+            // Cache only: a page render must never wait for the network.
+            return updater != null && updater.isEnabled() && updater.isUpdateAvailableCached();
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    /** Search index: online + recently seen players. */
+    private static void appendPlayersIndex(StringBuilder json) {
+        Set<String> seen = new HashSet<>();
+        boolean first = true;
+        json.append("\"players\":[");
+        try {
+            MinecraftServer server = FabricDash.getServer();
+            List<ServerPlayer> online = server == null ? List.of() : server.getPlayerList().getPlayers();
+            for (ServerPlayer p : online) {
+                String name = p.getName().getString();
+                if (!seen.add(name.toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                json.append(first ? "" : ",").append("{\"name\":").append(M3.json(name)).append(",\"online\":true}");
+                first = false;
+            }
+            PlayerDataManager pdm = FabricDash.getPlayerDataManager();
+            if (pdm != null) {
+                SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT);
+                for (PlayerDataManager.PlayerInfo info : pdm.getAllPlayers(120, 0)) {
+                    if (info.name() == null || !seen.add(info.name().toLowerCase(Locale.ROOT))) {
+                        continue;
+                    }
+                    json.append(first ? "" : ",").append("{\"name\":").append(M3.json(info.name()))
+                            .append(",\"online\":false,\"last\":").append(M3.json(fmt.format(new Date(info.lastJoin())))).append('}');
+                    first = false;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        json.append(']');
+    }
+
+    /** Search index: installed plugins. */
+    private static void appendPluginsIndex(StringBuilder json) {
+        json.append("\"plugins\":[");
+        try {
+            boolean first = true;
+            for (ModPlatform.ModEntry mod : ModPlatform.mods()) {
+                json.append(first ? "" : ",").append("{\"name\":").append(M3.json(mod.name()))
+                        .append(",\"version\":").append(M3.json(mod.version())).append('}');
+                first = false;
+            }
+        } catch (Throwable ignored) {
+        }
+        json.append(']');
+    }
+
+    // ------------------------------------------------------------------ navigation
+
+    private static List<String[]> visibleNav() {
+        List<String[]> items = new ArrayList<>();
+        for (String[] item : NAV_ITEMS) {
+            String path = item[2];
+            if (!FeatureFlags.pageVisibleForSetupProfile(path)) continue;
+            String feature = FeatureFlags.featureForPath(path);
+            if (feature != null && !FeatureFlags.enabled(feature)) continue;
+            if (!can(item[3])) continue;
+            items.add(item);
+        }
+        // Feature modules (dash.feature) add their own entries after the built-in ones.
+        items.addAll(FeatureUi.navItems());
+        return items;
+    }
+
+    /** Autopilot count (pending approvals plus open findings) on the Intelligence entry; empty for every other entry. */
+    private static String navBadge(String path) {
+        return "/intelligence".equals(path) ? AutopilotUi.navBadge() : FeatureUi.navBadge(path);
+    }
+
+    private static boolean navActive(String itemPath, String currentPath) {
+        if (currentPath == null) {
+            return false;
+        }
+        if ("/".equals(itemPath)) {
+            return "/".equals(currentPath);
+        }
+        if ("/plugins".equals(itemPath) && "/plugin-browser".equals(currentPath)) {
+            return true;
+        }
+        return currentPath.equals(itemPath) || currentPath.startsWith(itemPath + "/");
+    }
+
+    private static String rail(List<String[]> nav, String currentPath, boolean hasFab) {
+        StringBuilder html = new StringBuilder("<nav id=\"m3-rail\" aria-label=\"Primary\">");
+        html.append("<button type=\"button\" data-m3-act=\"nav\" aria-label=\"Open navigation\" style=\"flex:none;width:48px;height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);display:grid;place-items:center;cursor:pointer\" style-hover=\"background:var(--sch)\"><span class=\"material-symbols-rounded\">menu</span></button>");
+        if (hasFab) {
+            html.append("<button type=\"button\" data-m3-act=\"fab\" aria-label=\"Quick actions\" style=\"flex:none;width:56px;height:56px;border-radius:16px;border:0;background:var(--pc);color:var(--opc);display:grid;place-items:center;cursor:pointer;margin:4px 0 16px;box-shadow:0 1px 3px rgba(0,0,0,.25)\" style-hover=\"border-radius:28px\"><span class=\"material-symbols-rounded\" data-m3-fab-icon style=\"font-variation-settings:'FILL' 1;transform:rotate(0deg);transition:transform .5s cubic-bezier(.34,1.56,.64,1)\">bolt</span></button>");
+        } else {
+            html.append("<div style=\"height:16px;flex:none\"></div>");
+        }
+        for (String[] item : nav) {
+            if (!"1".equals(item[5])) continue;
+            boolean active = navActive(item[2], currentPath);
+            html.append("<a href=\"").append(item[2]).append("\" data-m3-nav=\"").append(item[2]).append("\" class=\"m3b m3-rail-item")
+                    .append(active ? " is-active" : "").append("\" title=\"").append(item[1]).append("\"")
+                    .append(active ? " aria-current=\"page\"" : "").append("><span class=\"m3-ind\"><span class=\"material-symbols-rounded\">")
+                    .append(item[0]).append("</span>").append(navBadge(item[2])).append("</span><span class=\"m3-lbl\">").append(item.length > 6 ? item[6] : item[1]).append("</span></a>");
+        }
+        if (Boolean.TRUE.equals(UI_BRIDGE_USER.get())) {
+            html.append("<a href=\"").append(M3.esc(neoDashHref())).append("\" data-m3-full title=\"Back to NeoDash\" class=\"m3b\" style=\"margin-top:auto;width:48px;height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);display:grid;place-items:center;cursor:pointer;flex:none\" style-hover=\"background:var(--sch)\"><span class=\"material-symbols-rounded\">arrow_back</span></a>");
+        }
+        html.append("<form action=\"/action\" method=\"post\" data-m3-full style=\"")
+                .append(Boolean.TRUE.equals(UI_BRIDGE_USER.get()) ? "" : "margin-top:auto;")
+                .append("flex:none;margin-bottom:0\"><input type=\"hidden\" name=\"action\" value=\"logout\"><button type=\"submit\" title=\"Logout\" aria-label=\"Logout\" style=\"width:48px;height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);display:grid;place-items:center;cursor:pointer;flex:none\" style-hover=\"background:var(--ec);color:var(--oec)\"><span class=\"material-symbols-rounded\">logout</span></button></form>");
+        return html.append("</nav>").toString();
+    }
+
+    private static String drawer(List<String[]> nav, String currentPath, boolean hasFab) {
+        StringBuilder html = new StringBuilder("<nav id=\"m3-drawer\" aria-label=\"Navigation\">");
+        html.append("<div style=\"display:flex;align-items:center;gap:8px;padding:0 4px 0 12px;height:48px;flex:none\">")
+                .append(M3.shapeIcon(0, 32, "var(--p)", "var(--op)", "dashboard", 18, true))
+                .append("<span style=\"font-size:22px;font-weight:750;font-variation-settings:'wdth' 125;letter-spacing:-.3px;flex:1\">Dash</span>")
+                .append("<button type=\"button\" data-m3-act=\"nav\" aria-label=\"Collapse navigation\" style=\"width:48px;height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);display:grid;place-items:center;cursor:pointer\" style-hover=\"background:var(--sch)\"><span class=\"material-symbols-rounded\">menu_open</span></button></div>");
+        html.append(drawerMobileTools());
+        if (hasFab) {
+            html.append("<button type=\"button\" data-m3-act=\"fab\" class=\"m3-drawer-fab\" style=\"flex:none;height:56px;border-radius:16px;border:0;background:var(--pc);color:var(--opc);display:flex;align-items:center;gap:12px;padding:0 20px 0 16px;cursor:pointer;margin:8px 4px 16px;align-self:flex-start;font-size:16px;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.25)\" style-hover=\"border-radius:28px\"><span class=\"material-symbols-rounded\" data-m3-fab-icon style=\"font-variation-settings:'FILL' 1;transform:rotate(0deg);transition:transform .5s cubic-bezier(.34,1.56,.64,1)\">bolt</span>Quick actions</button>");
+        } else {
+            html.append("<div style=\"height:16px;flex:none\"></div>");
+        }
+        boolean updateBadge = isUpdateAvailableForBadge();
+        for (String group : NAV_GROUPS) {
+            StringBuilder items = new StringBuilder();
+            for (String[] item : nav) {
+                if (!group.equals(item[4])) continue;
+                boolean active = navActive(item[2], currentPath);
+                items.append("<a href=\"").append(item[2]).append("\" data-m3-nav=\"").append(item[2]).append("\" class=\"m3b m3-drawer-item")
+                        .append(active ? " is-active" : "").append("\"").append(active ? " aria-current=\"page\"" : "")
+                        .append("><span class=\"material-symbols-rounded\">").append(item[0]).append("</span><span class=\"m3-lbl\">")
+                        .append(item[1]).append("</span>").append(navBadge(item[2]));
+                if ("/updates".equals(item[2]) && updateBadge) {
+                    items.append("<span style=\"min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--e);color:var(--oe);font-size:11px;font-weight:700;display:grid;place-items:center;box-sizing:border-box\">1</span>");
+                }
+                items.append("</a>");
+            }
+            if (items.length() == 0) continue;
+            html.append("<div style=\"display:flex;flex-direction:column;gap:2px;margin-bottom:8px;flex:none\"><div style=\"padding:12px 16px 6px;font-size:12px;line-height:16px;font-weight:600;letter-spacing:.6px;color:var(--onv);text-transform:uppercase\">")
+                    .append(group).append("</div>").append(items).append("</div>");
+        }
+        boolean bridge = Boolean.TRUE.equals(UI_BRIDGE_USER.get());
+        if (bridge) {
+            html.append("<a href=\"").append(M3.esc(neoDashHref())).append("\" data-m3-full class=\"m3b\" style=\"margin-top:auto;height:48px;border-radius:24px;border:0;background:var(--okc);color:var(--onokc);display:flex;align-items:center;gap:12px;padding:0 16px;cursor:pointer;font-size:14px;font-weight:600;flex:none;margin-bottom:4px\"><span class=\"material-symbols-rounded\">arrow_back</span>Back to NeoDash</a>");
+        }
+        html.append("<form action=\"/action\" method=\"post\" data-m3-full style=\"").append(bridge ? "" : "margin-top:auto;")
+                .append("flex:none;display:flex;flex-direction:column;margin-bottom:0\"><input type=\"hidden\" name=\"action\" value=\"logout\"><button type=\"submit\" style=\"height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);display:flex;align-items:center;gap:12px;padding:0 16px;cursor:pointer;font-size:14px;font-weight:500;flex:none\" style-hover=\"background:var(--ec);color:var(--oec)\"><span class=\"material-symbols-rounded\">logout</span>Logout</button></form>");
+        return html.append("</nav>").toString();
+    }
+
+    /** Server status, power controls and theme switch; only shown inside the phone drawer (the top bar has no room). */
+    private static String drawerMobileTools() {
+        boolean showStats = can("dash.web.stats.read");
+        boolean canControl = can("dash.web.server.control");
+        StringBuilder html = new StringBuilder("<div class=\"m3-drawer-mobile\">");
+        if (showStats) {
+            html.append("<div data-m3-chip style=\"display:flex;align-items:center;gap:10px;min-height:44px;padding:10px 16px;border-radius:22px;background:var(--okc);color:var(--onokc);font-size:13px;font-weight:600;line-height:18px;transition:background .5s,color .5s;box-sizing:border-box\"><span data-m3-chip-dot style=\"width:8px;height:8px;border-radius:4px;background:var(--ok);transition:background .5s;flex:none\"></span><span data-m3-chip-text>Connecting…</span></div>");
+        }
+        html.append("<div style=\"display:flex;gap:2px\">");
+        if (canControl) {
+            html.append("<button type=\"button\" data-m3-act=\"restart\" style=\"flex:1;height:44px;padding:0 14px;border:0;border-radius:22px 6px 6px 22px;background:var(--sc2);color:var(--osc2);display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;font-size:14px;font-weight:600\"><span class=\"material-symbols-rounded\" style=\"font-size:20px\">refresh</span>Restart</button>")
+                    .append("<button type=\"button\" data-m3-act=\"stop\" style=\"flex:1;height:44px;padding:0 14px;border:0;border-radius:6px;background:var(--ec);color:var(--oec);display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;font-size:14px;font-weight:600\"><span class=\"material-symbols-rounded\" style=\"font-size:20px\">power_settings_new</span>Stop</button>");
+        }
+        html.append("<button type=\"button\" data-m3-act=\"theme\" aria-label=\"Toggle theme\" style=\"").append(canControl ? "width:56px;flex:none;border-radius:6px 22px 22px 6px;" : "flex:1;border-radius:22px;gap:8px;font-size:14px;font-weight:600;")
+                .append("height:44px;border:0;background:var(--sch);color:var(--on);display:flex;align-items:center;justify-content:center;cursor:pointer\"><span class=\"material-symbols-rounded\" data-m3-theme-icon style=\"font-size:20px\">light_mode</span>")
+                .append(canControl ? "" : "Theme").append("</button></div>")
+                .append("<button type=\"button\" data-lang-switch style=\"height:44px;border:0;border-radius:22px;background:var(--sch);color:var(--on);display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;font-size:14px;font-weight:600\"><span class=\"material-symbols-rounded\" style=\"font-size:20px\">translate</span>Language</button></div>");
+        return html.toString();
+    }
+
+    /** Phone navigation bar: the four most used pages the user can open, plus "More" for the full drawer. */
+    private static String bottomBar(List<String[]> nav) {
+        String[] preferred = {"/", "/console", "/players", "/files", "/plugins", "/guardian", "/settings", "/intelligence"};
+        List<String[]> picks = new ArrayList<>();
+        for (String path : preferred) {
+            for (String[] item : nav) {
+                if (path.equals(item[2])) {
+                    picks.add(item);
+                    break;
+                }
+            }
+            if (picks.size() == 4) break;
+        }
+        StringBuilder html = new StringBuilder("<nav id=\"m3-bottom\" aria-label=\"Main sections\">");
+        for (String[] item : picks) {
+            html.append("<a href=\"").append(item[2]).append("\" data-m3-nav=\"").append(item[2]).append("\" class=\"m3b m3-bottom-item\"><span class=\"m3-ind\"><span class=\"material-symbols-rounded\">")
+                    .append(item[0]).append("</span>").append(navBadge(item[2])).append("</span><span class=\"m3-lbl\">").append(item.length > 6 ? item[6] : item[1]).append("</span></a>");
+        }
+        html.append("<button type=\"button\" data-m3-act=\"nav\" class=\"m3-bottom-item\" aria-label=\"All pages\"><span class=\"m3-ind\"><span class=\"material-symbols-rounded\">menu</span></span><span class=\"m3-lbl\">More</span></button>");
+        return html.append("</nav>").toString();
+    }
+
+    private static String mobileFab() {
+        return "<button type=\"button\" id=\"m3-mobile-fab\" data-m3-act=\"fab\" aria-label=\"Quick actions\"><span class=\"material-symbols-rounded\" data-m3-fab-icon style=\"font-variation-settings:'FILL' 1;transition:transform .5s cubic-bezier(.34,1.56,.64,1)\">bolt</span></button>";
+    }
+
+    private static String neoDashHref() {
+        String configured = UI_BRIDGE_MASTER_URL.get();
+        if (configured == null || configured.isBlank()) {
+            return "/";
+        }
+        // Only http(s) links: a stored "javascript:" value must never become a clickable link.
+        String lower = configured.trim().toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("/") && !lower.startsWith("//")
+                ? configured : "/";
+    }
+
+    /** Quick-action items (permission filtered); empty when the user has none. */
+    private static String fabTemplate() {
+        List<String[]> items = new ArrayList<>();
+        if (can("dash.web.console.command") && can("dash.web.console.read")) {
+            items.add(new String[]{"run", "terminal", "Run command", "var(--pc)", "var(--opc)"});
+            items.add(new String[]{"broadcast", "campaign", "Broadcast message", "var(--pc)", "var(--opc)"});
+        }
+        if (can("dash.web.backups.create")) {
+            items.add(new String[]{"backup", "backup", "Backup now", "var(--pc)", "var(--opc)"});
+        }
+        if (can("dash.web.server.control")) {
+            items.add(new String[]{"restart", "restart_alt", "Restart server", "var(--tc)", "var(--otc)"});
+        }
+        if (items.isEmpty()) {
+            return "";
+        }
+        StringBuilder html = new StringBuilder("<template id=\"m3-fab-tpl\">");
+        for (int i = 0; i < items.size(); i++) {
+            String[] f = items.get(i);
+            html.append("<button type=\"button\" data-m3-act=\"fab:").append(f[0]).append("\" style=\"height:56px;padding:0 24px 0 18px;border:0;border-radius:28px;background:")
+                    .append(f[3]).append(";color:").append(f[4]).append(";display:flex;align-items:center;gap:12px;font-size:16px;font-weight:600;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.28);animation:m3fab .5s cubic-bezier(.38,1.21,.22,1) backwards;animation-delay:")
+                    .append(i * 50).append("ms;transform-origin:left center;white-space:nowrap\" style-hover=\"border-radius:18px\"><span class=\"material-symbols-rounded\" style=\"font-variation-settings:'FILL' 1\">")
+                    .append(f[1]).append("</span>").append(f[2]).append("</button>");
+        }
+        return html.append("</template>").toString();
+    }
+
+    // ------------------------------------------------------------------ routes / header
+
+    /** Route id (design screen ids) for a navigation path. */
+    public static String routeFor(String path) {
+        if (path == null || path.isEmpty()) return "page";
+        if ("/".equals(path)) return "dash";
+        if (path.startsWith("/players/")) return "profile";
+        return switch (path) {
+            case "/intelligence" -> "intel";
+            case "/console" -> "console";
+            case "/graphs" -> "graphs";
+            case "/guardian" -> "guardian";
+            case "/players" -> "players";
+            case "/files" -> "files";
+            case "/plugins" -> "plugins";
+            case "/settings" -> "settings";
+            default -> path.substring(1).replaceAll("[^A-Za-z0-9-]", "-");
+        };
+    }
+
+    private static final Map<String, String[]> HEADERS = new LinkedHashMap<>();
+
+    static {
+        HEADERS.put("/intelligence", new String[]{"Intelligence", "Investigation, player care, policy and service reliability"});
+        HEADERS.put("/console", new String[]{"Console", "Live log and command dispatch"});
+        HEADERS.put("/graphs", new String[]{"Server Graphs", "Live performance, stable ranges and portable metric snapshots"});
+        HEADERS.put("/guardian", new String[]{"Guardian", "Block and container history, rollback and alerts"});
+        HEADERS.put("/players", new String[]{"Players", "Player Management"});
+        HEADERS.put("/files", new String[]{"File Manager", "Server root"});
+        HEADERS.put("/plugins", new String[]{PLUGINS_WORD, "Installed on this server"});
+        HEADERS.put("/settings", new String[]{"Minecraft Settings", "World, access and backups"});
+        HEADERS.put("/staff", new String[]{"Tickets", "Player reports, staff notes and report links"});
+        HEADERS.put("/notifications", new String[]{"Notifications", "Discord and in-game alerts"});
+        HEADERS.put("/plugin-browser", new String[]{PLUGINS_WORD, "Discover compatible " + PLUGINS_WORD.toLowerCase(Locale.ROOT) + " on Modrinth"});
+        HEADERS.put("/plugin-settings", new String[]{PLUGIN_WORD + " Settings", "Panel, bridge, webhooks and feature availability"});
+        HEADERS.put("/maintenance", new String[]{"Maintenance", "Health checks, crash reports and repairs"});
+        HEADERS.put("/scheduled-tasks", new String[]{"Tasks", "Scheduled commands, saves and restarts"});
+        HEADERS.put("/updates", new String[]{"Updates", ModPlatform.productName() + " release channel"});
+        HEADERS.put("/users", new String[]{"Users", "Accounts, roles and invites"});
+        HEADERS.put("/permissions", new String[]{"Permissions", "What each role can see and do"});
+        HEADERS.put("/audit", new String[]{"Audit Log", "Every panel action, searchable"});
+        HEADERS.put("/doctor", new String[]{"Dash Doctor", "Crash reports and diagnostics"});
+        HEADERS.put("/operations", new String[]{"Operations", "Plans, incidents and handovers"});
+    }
+
+    private static Header defaultHeader(String title, String currentPath) {
+        String route = routeFor(currentPath);
+        if ("/".equals(currentPath)) {
+            return new Header(route, "Dashboard", serverLabel() + " · " + serverAddress(), null);
+        }
+        String[] h = currentPath == null ? null : HEADERS.get(currentPath);
+        if (h != null && !"/players".equals(currentPath) && !"/files".equals(currentPath)) {
+            return new Header(route, h[0], h[1], null);
+        }
+        if ("/players".equals(currentPath) && title != null && title.equals("Players")) {
+            return new Header(route, h[0], h[1], null);
+        }
+        if ("/files".equals(currentPath) && title != null && title.equals("Files")) {
+            return new Header(route, h[0], h[1], null);
+        }
+        String crumb = h != null ? h[0] : "Dash";
+        return new Header(route.isEmpty() ? "page" : route + "-sub", title == null ? "Dash" : title, crumb,
+                currentPath == null || currentPath.isEmpty() ? null : currentPath);
+    }
+
+    private static String headline(Header h) {
+        StringBuilder html = new StringBuilder("<div id=\"m3-headline\" style=\"display:flex;align-items:center;gap:12px;flex:1 1 220px;min-width:0\">");
+        if (h.backHref() != null && !h.backHref().isBlank()) {
+            html.append("<a href=\"").append(M3.esc(h.backHref())).append("\" aria-label=\"Back\" class=\"m3b\" style=\"width:48px;height:48px;border-radius:24px;border:0;background:var(--sch);color:var(--on);display:grid;place-items:center;cursor:pointer;flex:none\"><span class=\"material-symbols-rounded\">arrow_back</span></a>");
+        }
+        html.append("<div style=\"flex:1 1 220px;min-width:0\"><div style=\"font-size:12px;line-height:16px;color:var(--onv);font-weight:500;letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\">")
+                .append(M3.esc(h.crumb())).append("</div><h1 id=\"m3-title\" style=\"margin:0;font-size:32px;line-height:40px;font-weight:650;font-variation-settings:'wdth' 115;letter-spacing:-.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\">")
+                .append(M3.esc(h.title())).append("</h1></div></div>");
+        return html.toString();
+    }
+
+    private static String header(Header h, boolean showStats, boolean canControl) {
+        StringBuilder html = new StringBuilder("<header id=\"m3-header\">");
+        html.append("<button type=\"button\" id=\"m3-mobile-menu\" data-m3-act=\"nav\" aria-label=\"Open navigation\" style=\"width:48px;height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);place-items:center;cursor:pointer;flex:none\" style-hover=\"background:var(--sch)\"><span class=\"material-symbols-rounded\">menu</span></button>");
+        html.append(headline(h));
+        html.append("<button type=\"button\" id=\"m3-mobile-search\" data-m3-act=\"search\" aria-label=\"Search\" style=\"width:48px;height:48px;border-radius:24px;border:0;background:transparent;color:var(--onv);place-items:center;cursor:pointer;flex:none\" style-hover=\"background:var(--sch)\"><span class=\"material-symbols-rounded\">search</span></button>");
+        html.append("<div id=\"m3-search-wrap\" style=\"position:relative;flex:0 1 340px;min-width:180px;z-index:30\">")
+                .append("<button type=\"button\" id=\"m3-search-back\" data-m3-act=\"search-close\" aria-label=\"Close search\"><span class=\"material-symbols-rounded\">arrow_back</span></button>")
+                .append("<label id=\"m3-search\" style=\"display:flex;align-items:center;gap:10px;height:48px;padding:0 6px 0 16px;border-radius:24px;background:var(--sch);color:var(--onv);transition:border-radius .35s cubic-bezier(.2,0,0,1),background .2s;cursor:text;box-sizing:border-box\" style-hover=\"background:var(--schh)\">")
+                .append("<span class=\"material-symbols-rounded\">search</span>")
+                .append("<input id=\"m3-search-input\" type=\"text\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"Search pages, players, ").append(PLUGINS_WORD.toLowerCase(Locale.ROOT))
+                .append("\" aria-label=\"Search\" style=\"border:0;background:none;outline:none;color:var(--on);font-size:15px;flex:1;min-width:0;padding:0;height:auto;box-shadow:none\">")
+                .append("<span style=\"font:500 11px/1 'JetBrains Mono',monospace;padding:6px 8px;border-radius:8px;background:var(--schh);color:var(--onv);white-space:nowrap\" data-m3-kbd>Ctrl K</span></label>")
+                .append("<div id=\"m3-search-pop\" hidden style=\"position:absolute;left:0;right:0;top:52px;min-width:300px;background:var(--sch);border-radius:8px 8px 28px 28px;padding:6px;box-shadow:0 14px 32px rgba(0,0,0,.3);transform-origin:top center;animation:m3drop .34s cubic-bezier(.2,0,0,1);display:flex;flex-direction:column;gap:2px;box-sizing:border-box\"></div></div>");
+        if (showStats || canControl) {
+            html.append("<div id=\"m3-strip\">");
+            if (showStats) {
+                html.append("<div id=\"m3-chip\" data-m3-chip style=\"display:flex;align-items:center;gap:8px;height:40px;padding:0 14px 0 12px;border-radius:20px;background:var(--okc);color:var(--onokc);font-size:13px;font-weight:600;white-space:nowrap;transition:background .5s,color .5s\"><span data-m3-chip-dot style=\"width:8px;height:8px;border-radius:4px;background:var(--ok);transition:background .5s;flex:none\"></span><span data-m3-chip-text>Connecting…</span></div>");
+            }
+            if (canControl) {
+                html.append("<div style=\"display:flex;gap:2px\">")
+                        .append("<button type=\"button\" data-m3-act=\"restart\" title=\"Restart\" style=\"height:40px;padding:0 14px;border:0;border-radius:20px 6px 6px 20px;background:var(--sc2);color:var(--osc2);display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;font-weight:600\" style-active=\"border-radius:20px\"><span class=\"material-symbols-rounded\" style=\"font-size:18px\">refresh</span>Restart</button>")
+                        .append("<button type=\"button\" data-m3-act=\"stop\" title=\"Stop\" aria-label=\"Stop\" style=\"height:40px;width:44px;border:0;border-radius:6px 20px 20px 6px;background:var(--ec);color:var(--oec);display:grid;place-items:center;cursor:pointer\" style-active=\"border-radius:20px\"><span class=\"material-symbols-rounded\" style=\"font-size:20px\">power_settings_new</span></button></div>");
+            }
+            html.append("</div>");
+        }
+        html.append(themeButton("transparent"));
+        html.append(langButton("transparent"));
+        String user = currentUiUser();
+        String initial = user == null || user.isBlank() ? "?" : user.substring(0, 1).toUpperCase(Locale.ROOT);
+        html.append("<div id=\"m3-avatar\" title=\"").append(M3.esc(user)).append("\" style=\"width:40px;height:40px;border-radius:20px;background:var(--tc);color:var(--otc);display:grid;place-items:center;font-weight:700;flex:none\">")
+                .append(M3.esc(initial)).append("</div>");
+        return html.append("</header>").toString();
+    }
+
+    /** Language switcher button; the menu is built by dash-i18n.js. */
+    private static String langButton(String background) {
+        return "<button type=\"button\" data-lang-switch aria-label=\"Language\" title=\"Language\" style=\"width:48px;height:48px;border-radius:24px;border:0;background:" + background
+                + ";color:var(--onv);display:grid;place-items:center;cursor:pointer;flex:none\"" + ("transparent".equals(background) ? " style-hover=\"background:var(--sch)\"" : "")
+                + "><span class=\"material-symbols-rounded\">translate</span></button>";
+    }
+
+    private static String themeButton(String background) {
+        return "<button type=\"button\" data-m3-act=\"theme\" aria-label=\"Toggle theme\" style=\"width:48px;height:48px;border-radius:24px;border:0;background:" + background
+                + ";color:var(--onv);display:grid;place-items:center;cursor:pointer;flex:none\"" + ("transparent".equals(background) ? " style-hover=\"background:var(--sch)\"" : "")
+                + "><span class=\"material-symbols-rounded\" data-m3-theme-icon>light_mode</span></button>";
+    }
+
+    private static String searchIndex(List<String[]> nav) {
+        StringBuilder json = new StringBuilder("{\"pages\":[");
+        boolean first = true;
+        for (String[] item : nav) {
+            json.append(first ? "" : ",").append("{\"icon\":").append(M3.json(item[0])).append(",\"label\":").append(M3.json(item[1]))
+                    .append(",\"href\":").append(M3.json(item[2])).append('}');
+            first = false;
+        }
+        if (can("dash.web.plugins.read")) {
+            json.append(first ? "" : ",").append("{\"icon\":\"travel_explore\",\"label\":").append(M3.json(PLUGIN_WORD + " Browser"))
+                    .append(",\"href\":\"/plugin-browser\"}");
+        }
+        json.append("],");
+        if (can("dash.web.players.read")) {
+            appendPlayersIndex(json);
+            json.append(',');
+        }
+        if (can("dash.web.plugins.read")) {
+            appendPluginsIndex(json);
+            json.append(',');
+        }
+        json.append("\"pluginWord\":").append(M3.json(PLUGIN_WORD))
+                .append(",\"canConsole\":").append(can("dash.web.console.read") && can("dash.web.console.command"))
+                .append(",\"canBackup\":").append(can("dash.web.backups.create") && can("dash.web.settings.read"))
+                .append('}');
+        return "<script type=\"application/json\" id=\"m3-index\">" + json + "</script>";
+    }
+
+    private static String boot() {
+        return "<div id=\"m3-boot\" style=\"position:absolute;inset:0;z-index:100;background:var(--scn);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px\">"
+                + "<m3-loader size=\"80\" color=\"var(--p)\"></m3-loader>"
+                + "<div style=\"display:flex;flex-direction:column;align-items:center;gap:4px;animation:m3splash .7s cubic-bezier(.38,1.21,.22,1) .1s backwards\"><span style=\"font-size:36px;line-height:44px;font-weight:800;font-variation-settings:'wdth' 130;letter-spacing:-.6px\">Dash</span><span style=\"font-size:13px;color:var(--onv)\">Connecting to "
+                + M3.esc(serverLabel()) + "…</span></div></div>";
+    }
+
+    // ------------------------------------------------------------------ document
+
+    private static final String THEME_BOOT_JS = "<script>(function(){var d=document.documentElement,t,a,n,p,o;try{t=localStorage.getItem('dash.m3.theme');a=localStorage.getItem('dash.m3.accent');n=localStorage.getItem('dash.m3.nav');if(sessionStorage.getItem('dash.m3.booted'))d.classList.add('m3-booted');p=location.pathname||'/';if(p.length>1&&p.charAt(p.length-1)==='/')p=p.slice(0,-1);o=(JSON.parse(localStorage.getItem('dash.m3.pagetheme')||'{}')||{})[p];if(o==='light'||o==='dark')t=o;}catch(e){}d.setAttribute('data-theme',t==='light'?'light':'dark');d.setAttribute('data-accent',a==='violet'||a==='green'?a:'cyan');if(n==='expanded'&&(window.innerWidth||1200)>760)d.classList.add('m3-nav-open');})();</script>\n";
+
+    public static String head(String title) {
+        return head(title, "page");
+    }
+
+    private static String head(String title, String route) {
+        String lang = UI_LANGUAGE.get();
+        if (lang == null || lang.isBlank()) lang = I18n.DEFAULT_LANGUAGE;
+        return "<!DOCTYPE html>\n"
+                + "<html lang=\"" + lang + "\" data-theme=\"dark\" data-accent=\"cyan\" data-m3-route=\"" + M3.esc(route) + "\"><head>\n"
+                + "<meta charset=\"utf-8\"/>\n"
+                + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n"
+                + "<meta name=\"color-scheme\" content=\"dark light\"/>\n"
+                + "<title>" + (title == null ? "" : title.replace("<", "&lt;").replace(">", "&gt;")) + " - Dash Admin</title>\n"
+                + THEME_BOOT_JS
+                + BundledM3.headTags()
+                // Third-party script only on pages that show a 3D skin: never on the sign-in, setup, waiting-room or
+                // public report/status pages (route "login"), where a compromised CDN could read credentials.
+                + ("login".equals(route) ? "" : "<script src=\"https://cdn.jsdelivr.net/npm/skinview3d@3.4.1/bundles/skinview3d.bundle.js\" defer onerror=\"this.onerror=null;this.src='https://unpkg.com/skinview3d@3.4.1/bundles/skinview3d.bundle.js'\"></script>\n")
+                + legacyHelpersScript()
+                + I18n.translatorScript(lang)
+                + "</head>\n";
+    }
+
+    /** Helpers older page scripts rely on: value bump, text setter and the custom select popover. */
+    private static String legacyHelpersScript() {
+        return "<script>\n" +
+                "window.dashBump=function(el,cls){\n" +
+                "  if(!el)return;cls=cls||'dash-value-flash';\n" +
+                "  el.classList.remove(cls);void el.offsetWidth;el.classList.add(cls);\n" +
+                "  setTimeout(function(){el.classList.remove(cls);},620);\n" +
+                "};\n" +
+                "window.dashSetText=function(el,value,cls){\n" +
+                "  if(!el)return;var next=String(value);\n" +
+                "  if(el.textContent!==next){el.textContent=next;window.dashBump(el,cls||'dash-value-flash');}\n" +
+                "};\n" +
+                "window.dashInitCustomSelects=function(root){\n" +
+                "  root=root||document;\n" +
+                "  document.querySelectorAll('.dash-select-menu').forEach(function(menu){var owner=menu._dashSelectOwner;if(!owner||!document.documentElement.contains(owner)){menu.remove();}});\n" +
+                "  function closeOne(w){if(!w)return;w.removeAttribute('data-open');var b=w.querySelector('.dash-select-button');if(b)b.setAttribute('aria-expanded','false');if(w._dashSelectMenu)w._dashSelectMenu.removeAttribute('data-open');}\n" +
+                "  function closeAll(except){document.querySelectorAll('.dash-select[data-open=\"true\"]').forEach(function(w){if(w!==except)closeOne(w);});document.querySelectorAll('.dash-select-menu[data-open=\"true\"]').forEach(function(m){var owner=m._dashSelectOwner;if(!owner||(owner!==except&&(!document.documentElement.contains(owner)||owner.getAttribute('data-open')!=='true')))m.removeAttribute('data-open');});}\n" +
+                "  function positionMenu(w){var b=w&&w.querySelector?w.querySelector('.dash-select-button'):null,m=w&&w._dashSelectMenu;if(!b||!m)return;var r=b.getBoundingClientRect(),gap=7,vw=document.documentElement.clientWidth||window.innerWidth,vh=document.documentElement.clientHeight||window.innerHeight;var width=Math.max(160,Math.min(r.width,vw-16));var left=Math.max(8,Math.min(r.left,vw-width-8));var below=vh-r.bottom-gap,above=r.top-gap;var openUp=below<190&&above>below;var room=(openUp?above:below)-8;if(room<128&&above>below){openUp=true;room=above-8;}var maxH=Math.max(128,Math.min(260,room));var top=openUp?Math.max(8,r.top-gap-maxH):Math.min(vh-8,r.bottom+gap);m.style.left=Math.round(left)+'px';m.style.top=Math.round(top)+'px';m.style.width=Math.round(width)+'px';m.style.maxHeight=Math.round(maxH)+'px';m.dataset.placement=openUp?'top':'bottom';}\n" +
+                "  function openSelect(w){closeAll(w);w.setAttribute('data-open','true');var b=w.querySelector('.dash-select-button');if(b)b.setAttribute('aria-expanded','true');positionMenu(w);if(w._dashSelectMenu)w._dashSelectMenu.setAttribute('data-open','true');}\n" +
+                "  function positionOpenMenus(){document.querySelectorAll('.dash-select[data-open=\"true\"]').forEach(positionMenu);}\n" +
+                "  root.querySelectorAll('select:not([data-dash-select-ready])').forEach(function(sel){\n" +
+                "    if(sel.multiple||sel.closest('.dash-select'))return;sel.dataset.dashSelectReady='1';\n" +
+                "    var wrap=document.createElement('div');wrap.className='dash-select';if((sel.className||'').indexOf('flex-1')>=0){wrap.style.flex='1 1 0%';}\n" +
+                "    var pill=sel.getAttribute('data-m3-pill');if(pill!==null){wrap.classList.add('is-pill');if(pill)wrap.style.setProperty('--pill-h',pill+'px');if(sel.hasAttribute('data-m3-pill-fill'))wrap.classList.add('is-filled');}\n" +
+                "    var btn=document.createElement('button');btn.type='button';btn.className='dash-select-button';btn.setAttribute('aria-haspopup','listbox');btn.setAttribute('aria-expanded','false');\n" +
+                "    var mh=sel.style.minHeight||sel.style.height;if(mh&&pill===null)btn.style.minHeight=mh;\n" +
+                "    var value=document.createElement('span');value.className='dash-select-value';var icon=document.createElement('span');icon.className='material-symbols-outlined dash-select-chevron text-[20px]';icon.textContent='expand_more';\n" +
+                "    var menu=document.createElement('div');menu.className='dash-select-menu console-scrollbar';menu.setAttribute('role','listbox');menu.addEventListener('click',function(e){e.stopPropagation();});menu._dashSelectOwner=wrap;wrap._dashSelectMenu=menu;btn.appendChild(value);btn.appendChild(icon);wrap.appendChild(btn);document.body.appendChild(menu);\n" +
+                "    sel.parentNode.insertBefore(wrap,sel);wrap.insertBefore(sel,btn);sel.classList.add('dash-select-native');\n" +
+                "    function selectedOption(){return sel.options[sel.selectedIndex]||sel.options[0]||null;}\n" +
+                "    function sync(){var opt=selectedOption();value.textContent=opt?opt.textContent.trim():'';wrap.classList.toggle('is-disabled',sel.disabled);btn.disabled=sel.disabled;menu.querySelectorAll('.dash-select-option').forEach(function(item){var active=item.dataset.value===sel.value;item.setAttribute('aria-selected',active?'true':'false');item.setAttribute('data-active',active?'true':'false');});}\n" +
+                "    function choose(opt,keepOpen){if(!opt||opt.disabled||sel.disabled)return;sel.value=opt.value;sel.dispatchEvent(new Event('input',{bubbles:true}));sel.dispatchEvent(new Event('change',{bubbles:true}));if(!keepOpen)closeOne(wrap);sync();}\n" +
+                "    function rebuild(){menu.innerHTML='';Array.from(sel.options).forEach(function(opt){var item=document.createElement('button');item.type='button';item.className='dash-select-option';item.setAttribute('role','option');item.dataset.value=opt.value;item.disabled=opt.disabled;item.textContent=opt.textContent;item.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();choose(opt);});menu.appendChild(item);});sync();}\n" +
+                "    btn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();if(sel.disabled)return;var open=wrap.getAttribute('data-open')==='true';if(open){closeOne(wrap);}else{sync();openSelect(wrap);}});\n" +
+                "    btn.addEventListener('keydown',function(e){var opts=Array.from(sel.options).filter(function(o){return !o.disabled;});if(!opts.length)return;var idx=Math.max(0,opts.indexOf(selectedOption()));if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();idx=e.key==='ArrowDown'?Math.min(opts.length-1,idx+1):Math.max(0,idx-1);choose(opts[idx],true);openSelect(wrap);}else if(e.key==='Escape'){closeAll();btn.focus();}});\n" +
+                "    sel.addEventListener('change',sync);if(window.MutationObserver){new MutationObserver(rebuild).observe(sel,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','label','value','selected']});}rebuild();\n" +
+                "  });\n" +
+                "  if(!window._dashSelectGlobalBound){window._dashSelectGlobalBound=true;document.addEventListener('click',function(e){var t=e.target;if(t&&t.closest&&(t.closest('.dash-select')||t.closest('.dash-select-menu')))return;closeAll();},true);document.addEventListener('keydown',function(e){if(e.key==='Escape')closeAll();},true);window.addEventListener('resize',positionOpenMenus,{passive:true});window.addEventListener('scroll',function(e){var t=e.target;if(t&&t.closest&&t.closest('.dash-select-menu'))return;positionOpenMenus();},true);}\n" +
+                "};\n" +
+                "</script>\n";
+    }
+
+    public static String page(String title, String currentPath, String content) {
+        return page(title, currentPath, content, null);
+    }
+
+    public static String page(String title, String currentPath, String content, Header header) {
+        Header h = header != null ? header : defaultHeader(title, currentPath);
+        List<String[]> nav = visibleNav();
+        String fab = fabTemplate();
+        boolean showStats = can("dash.web.stats.read");
+        boolean canControl = can("dash.web.server.control");
+        return head(title, h.route())
+                + "<body>\n"
+                + "<div id=\"m3-root\" data-m3-stats=\"" + (showStats ? "1" : "0") + "\"" + AutopilotUi.rootAttributes() + ">"
+                + M3.shapeDefs()
+                + "<div id=\"m3-nav\">"
+                + rail(nav, currentPath, !fab.isEmpty())
+                + drawer(nav, currentPath, !fab.isEmpty())
+                + "</div>"
+                + "<div id=\"m3-nav-scrim\" data-m3-act=\"nav-close\"></div>"
+                + "<div id=\"m3-main\"><div id=\"m3-surface\">"
+                + header(h, showStats, canControl)
+                + "<div id=\"dash-content\">\n"
+                + FeatureUi.banners()
+                + content
+                + "\n</div></div>"
+                + bottomBar(nav)
+                + "</div>"
+                + releaseIntroduction(currentPath)
+                + (fab.isEmpty() ? "" : mobileFab())
+                + fab
+                + searchIndex(nav)
+                + boot()
+                + "</div>\n"
+                + "</body></html>";
+    }
+
+    /** One-time "what's new" dialog for this release, styled like the design's dialogs. */
+    private static String releaseIntroduction(String currentPath) {
+        if (currentPath == null || currentPath.equals("/login") || currentPath.equals("/setup") || currentPath.equals("/register")) return "";
+        String tile = "<div style='background:var(--bg);border-radius:20px;padding:14px 16px'><div style='font-size:15px;font-weight:650'>%s</div><div style='margin-top:4px;font-size:13px;line-height:18px;color:var(--onv)'>%s</div></div>";
+        return "<div id='dash-release-intro' class='hidden' role='dialog' aria-modal='true' aria-labelledby='dash-release-title' style='position:absolute;inset:0;z-index:62;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.45)'>"
+                + "<section style='width:100%;max-width:560px;max-height:100%;overflow:auto;background:var(--sch);color:var(--on);border-radius:32px;padding:28px 24px 20px;display:flex;flex-direction:column;gap:16px;box-shadow:0 20px 60px rgba(0,0,0,.4);box-sizing:border-box'>"
+                + "<div style='display:flex;align-items:center;gap:16px'>" + M3.shapeIcon(0, 64, "var(--tc)", "var(--otc)", "neurology", 30, false)
+                + "<div><div style='font-size:12px;font-weight:700;letter-spacing:.6px;color:var(--p)'>" + M3.esc(ModPlatform.productName().toUpperCase(Locale.ROOT)) + " " + M3.esc(dashVersion()) + "</div>"
+                + "<h2 id='dash-release-title' style='margin:2px 0 0;font-size:28px;line-height:36px;font-weight:700;font-variation-settings:\"wdth\" 115'>Intelligence that acts</h2></div></div>"
+                + "<p style='margin:0;font-size:15px;line-height:22px;color:var(--onv)'>Investigate failures, protect every change and run player care, policy and reliability from one " + M3.esc(ModPlatform.loaderName()) + "-native workspace.</p>"
+                + "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px'>"
+                + String.format(tile, "Investigate and recover", "Shadow Boot, root cause evidence and transactional state restore.")
+                + String.format(tile, "Protect every action", "Guardrails, dual control and just-in-time staff access.")
+                + String.format(tile, "Operate the service", "Player care, mod supply chain, war rooms and public status.")
+                + "</div><div style='display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px'>"
+                + "<button type='button' data-release-close style='height:48px;padding:0 20px;border:0;border-radius:24px;background:transparent;color:var(--p);font-size:15px;font-weight:600;cursor:pointer' style-hover='background:var(--schh)'>Continue</button>"
+                + "<a href='/intelligence' data-release-close class='m3b' style='height:48px;padding:0 24px;border-radius:16px;background:var(--p);color:var(--op);font-size:15px;font-weight:600;display:inline-flex;align-items:center;gap:8px' style-hover='border-radius:24px'><span class='material-symbols-rounded' style='font-size:20px'>neurology</span>Open Intelligence</a>"
+                + "</div></section></div>"
+                + releaseIntroductionScript(ModPlatform.productName().toLowerCase(Locale.ROOT) + "-release-intro-" + dashVersion());
+    }
+
+    private static String releaseIntroductionScript(String storageKey) {
+        return "<script>(function(){var key='" + storageKey.replaceAll("[^A-Za-z0-9._-]", "") + "',layer=document.getElementById('dash-release-intro');if(!layer)return;var cookieKey=key.replace(/[^A-Za-z0-9_-]/g,'_'),seen=false;try{seen=localStorage.getItem(key)==='1';}catch(e){}if(!seen){seen=document.cookie.split(';').some(function(value){return value.trim()===cookieKey+'=1';});}if(seen)return;var remember=function(){try{localStorage.setItem(key,'1');}catch(e){}document.cookie=cookieKey+'=1; Max-Age=31536000; Path=/; SameSite=Lax'+(location.protocol==='https:'?'; Secure':'');};remember();layer.classList.remove('hidden');layer.classList.add('flex');var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches,card=layer.querySelector('section');if(!reduce&&layer.animate){layer.animate([{opacity:0},{opacity:1}],{duration:250,easing:'ease-out'});if(card)card.animate([{opacity:0,transform:'scale(.84) translateY(16px)'},{opacity:1,transform:'none'}],{duration:500,easing:'cubic-bezier(.38,1.21,.22,1)'});}var prev=document.activeElement,button=layer.querySelector('button');if(button)button.focus();var trap=function(e){if(e.key!=='Tab')return;var f=[].slice.call(layer.querySelectorAll('button,a[href]'));if(!f.length)return;var first=f[0],last=f[f.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}};document.addEventListener('keydown',trap);var closed=false,close=function(){if(closed)return;closed=true;remember();var done=function(){layer.classList.add('hidden');layer.classList.remove('flex');document.removeEventListener('keydown',trap);if(prev&&prev.focus){try{prev.focus();}catch(e){}}};if(!reduce&&layer.animate){layer.animate([{opacity:1},{opacity:0}],{duration:150,easing:'cubic-bezier(.3,0,1,1)'}).finished.then(done,done);}else done();};layer.querySelectorAll('[data-release-close]').forEach(function(el){el.addEventListener('click',close);});layer.addEventListener('click',function(e){if(e.target===layer)close();});document.addEventListener('keydown',function(e){if(e.key==='Escape')close();});})();</script>";
+    }
+
+    /** Full-page frame for login, setup and waiting room (design: Login screen). */
+    public static String authPage(String title, String content) {
+        return head(title, "login")
+                + "<body>\n"
+                + "<style>@media(max-width:600px){#m3-root>div[data-screen-label]{padding-top:84px!important}}</style>"
+                + "<div id=\"m3-root\" data-m3-stats=\"0\">"
+                + M3.shapeDefs()
+                + "<div data-screen-label=\"" + M3.esc(title) + "\" style=\"flex:1;display:flex;padding:24px;position:relative;overflow:auto\">"
+                + "<div style=\"position:absolute;top:20px;right:20px;z-index:2;display:flex;gap:8px\">" + langButton("var(--sch)") + themeButton("var(--sch)") + "</div>"
+                + content
+                + "</div></div>\n"
+                + "<script>document.documentElement.classList.add('m3-booted');</script>"
+                + "</body></html>";
+    }
+
+    /** The header strip replaced the old stats bar; kept so older call sites keep compiling. */
+    public static String statsHeader() {
+        return "";
+    }
+
+    /** Older pages call pollStats() from their timers; live stats now come from the shell runtime. */
+    public static String statsScript() {
+        return "<script>window.pollStats=window.pollStats||function(){};</script>\n";
+    }
+
+    private static String escapeHtml(String text) {
+        return M3.esc(text);
     }
 }

@@ -1,9 +1,11 @@
 package dash;
 
+import dash.security.ReleaseAssetVerifier;
+import dash.security.SafeHttpDownloads;
+
 import org.slf4j.Logger;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -15,13 +17,19 @@ import java.util.regex.Pattern;
 
 public class GithubUpdater {
 
-    private static final String PUBLIC_REPO = "Framepersecond/FabricDash";
+    private static final String DEFAULT_REPO = "Framepersecond/FabricDash";
+    private static final String DEFAULT_ASSET_KEYWORD = "fabricdash";
     private static final long RELEASE_CACHE_TTL_MS = 300_000L;
-    private static final long RATE_LIMIT_BACKOFF_MS = 24L * 60L * 60L * 1000L;
+    private static final long FAILURE_RETRY_MS = 60_000L;
+    private static final long MANUAL_CHECK_MIN_INTERVAL_MS = 30_000L;
+    private static final java.util.Set<String> RELEASE_HOSTS = java.util.Set.of(
+            "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com");
 
     private final Path dataFolder;
     private final Logger logger;
     private final String currentVersion;
+    private final String repoFullName;
+    private final String assetKeyword;
     private final String releasesLatestApi;
     private final boolean enabled;
     private volatile String lastKnownLatestTag;
@@ -29,17 +37,63 @@ public class GithubUpdater {
     private volatile long cachedLatestReleaseFetchedAt;
     private volatile long rateLimitBackoffUntilMs;
     private volatile boolean warnedRateLimited;
+    private volatile String lastCheckError;
+    private volatile long lastCheckAt;
+    private volatile long lastFailureAt;
+    private volatile long lastManualCheckAt;
 
     public GithubUpdater(Path dataFolder, Logger logger, String currentVersion) {
         this.dataFolder = dataFolder;
         this.logger = logger;
         this.currentVersion = currentVersion != null ? currentVersion : "unknown";
-        this.releasesLatestApi = "https://api.github.com/repos/" + PUBLIC_REPO + "/releases/latest";
-        this.enabled = true;
+        this.repoFullName = resolveConfiguredRepo();
+        this.assetKeyword = resolveConfiguredAssetKeyword();
+        this.releasesLatestApi = "https://api.github.com/repos/" + repoFullName + "/releases/latest";
+        boolean configuredEnabled = true;
+        try {
+            if (FabricDash.getConfig() != null) {
+                configuredEnabled = FabricDash.getConfig().getBoolean("updater.enabled", true);
+            }
+        } catch (Exception ignored) {
+        }
+        this.enabled = configuredEnabled;
     }
 
     public boolean isEnabled() {
         return enabled;
+    }
+
+    /** Hours between background update scans (config {@code updater.check-interval-hours}, 1-168, default 2). */
+    public int checkIntervalHours() {
+        int hours = 2;
+        try {
+            if (FabricDash.getConfig() != null) {
+                hours = FabricDash.getConfig().getInt("updater.check-interval-hours", 2);
+            }
+        } catch (Exception ignored) {
+        }
+        return Math.max(1, Math.min(168, hours));
+    }
+
+    /** Short reason the last check failed, or null when the last check worked (or none ran yet). */
+    public String getLastCheckError() {
+        return lastCheckError;
+    }
+
+    public long getLastCheckAt() {
+        return lastCheckAt;
+    }
+
+    /** True when the last known release is newer than this jar. Never touches the network (safe on page renders). */
+    public boolean isUpdateAvailableCached() {
+        if (!enabled) {
+            return false;
+        }
+        String tag = lastKnownLatestTag;
+        if (tag == null || tag.isBlank()) {
+            return false;
+        }
+        return compareVersions(normalizeVersion(tag), normalizeVersion(this.currentVersion)) > 0;
     }
 
     public boolean isUpdateAvailable() {
@@ -73,16 +127,102 @@ public class GithubUpdater {
         return lastKnownLatestTag != null ? lastKnownLatestTag : getCurrentVersion();
     }
 
-    /**
-     * Forces a fresh GitHub release check by clearing the cache, then returns the latest version.
-     */
+    /** Manual "scan now": drops the cached release, then asks GitHub again (spaced out, see below). */
     public String checkForUpdates() {
-        cachedLatestReleaseJson = null;
+        long now = System.currentTimeMillis();
+        // Manual scans are spaced out and never reset a rate-limit backoff: any reader could otherwise burn the
+        // shared, unauthenticated GitHub quota.
+        if (now - lastManualCheckAt < MANUAL_CHECK_MIN_INTERVAL_MS) {
+            return lastKnownLatestTag != null ? lastKnownLatestTag : getCurrentVersion();
+        }
+        lastManualCheckAt = now;
         cachedLatestReleaseFetchedAt = 0L;
-        // Manual scan should be allowed to bypass any scheduled backoff window.
-        rateLimitBackoffUntilMs = 0L;
-        warnedRateLimited = false;
+        lastFailureAt = 0L;
         return getLatestVersion();
+    }
+
+    private static final String STAGED_META_FILENAME = "FabricDash-update.jar.meta";
+
+    private File resolveStagedMetaFile() {
+        File staged = resolveStagedUpdateFile();
+        return staged == null ? null : new File(staged.getParentFile(), STAGED_META_FILENAME);
+    }
+
+    private static String sha256Hex(File file) throws IOException {
+        try (InputStream input = java.nio.file.Files.newInputStream(file.toPath())) {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[32 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+            }
+            return java.util.HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new IOException("SHA-256 is unavailable.", ex);
+        }
+    }
+
+    /**
+     * A staged jar is only trusted when its metadata (written by this updater at download time) names a version newer
+     * than the running one and the file still has the recorded digest. A foreign or outdated "FabricDash-update.jar"
+     * is therefore never swapped in for the running jar.
+     */
+    private boolean stagedUpdateIsTrusted(File staged) {
+        File metaFile = resolveStagedMetaFile();
+        if (staged == null || !staged.isFile() || metaFile == null || !metaFile.isFile()) {
+            return false;
+        }
+        try {
+            java.util.Properties meta = new java.util.Properties();
+            try (InputStream input = java.nio.file.Files.newInputStream(metaFile.toPath())) {
+                meta.load(input);
+            }
+            String version = meta.getProperty("version", "");
+            String digest = meta.getProperty("sha256", "");
+            if (version.isBlank() || !digest.matches("[a-f0-9]{64}")) {
+                return false;
+            }
+            if (compareVersions(normalizeVersion(version), normalizeVersion(this.currentVersion)) <= 0) {
+                return false;
+            }
+            return digest.equalsIgnoreCase(sha256Hex(staged));
+        } catch (IOException | RuntimeException ex) {
+            return false;
+        }
+    }
+
+    /** The jar must declare itself as this mod; checks fabric.mod.json inside the archive. */
+    private static void requireDashDescriptor(File jar) throws IOException {
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(jar)) {
+            java.util.zip.ZipEntry entry = zip.getEntry("fabric.mod.json");
+            if (entry == null || entry.getSize() > 64 * 1024) {
+                throw new IOException("Release jar has no mod descriptor.");
+            }
+            String json;
+            try (InputStream input = zip.getInputStream(entry)) {
+                json = new String(input.readNBytes(64 * 1024), StandardCharsets.UTF_8);
+            }
+            if (!Pattern.compile("\"id\"\\s*:\\s*\"" + Pattern.quote(FabricDash.MOD_ID) + "\"").matcher(json).find()) {
+                throw new IOException("Release jar is not the FabricDash mod.");
+            }
+        }
+    }
+
+    private String describeCheckFailure(IOException ex) {
+        if (ex instanceof HttpStatusException status) {
+            if (isRateLimited(status)) {
+                long until = Math.max(rateLimitBackoffUntilMs, System.currentTimeMillis() + 60_000L);
+                return "GitHub rate limit reached; checks resume at "
+                        + java.time.LocalTime.ofInstant(java.time.Instant.ofEpochMilli(until), java.time.ZoneId.systemDefault())
+                                .withNano(0).withSecond(0) + ".";
+            }
+            return "GitHub answered HTTP " + status.statusCode + ".";
+        }
+        if (ex instanceof java.net.UnknownHostException || ex instanceof java.net.ConnectException
+                || ex instanceof java.net.SocketTimeoutException) {
+            return "GitHub is not reachable from this server.";
+        }
+        return "The update check failed.";
     }
 
     private static final String STAGED_UPDATE_FILENAME = "FabricDash-update.jar";
@@ -90,13 +230,19 @@ public class GithubUpdater {
 
     public boolean isUpdatePrepared() {
         File staged = resolveStagedUpdateFile();
-        return staged != null && staged.exists();
+        return staged != null && staged.exists() && stagedUpdateIsTrusted(staged);
     }
 
     public boolean downloadUpdate() {
         if (!enabled) {
             return false;
         }
+        // The panel hides the button when nothing newer exists; the API must not rely on that (no downgrades).
+        if (!isUpdateAvailable()) {
+            logger.warn("[Updater] Refusing to stage an update: no newer release than {} is known.", currentVersion);
+            return false;
+        }
+        String releaseTag = lastKnownLatestTag;
 
         ReleaseAsset asset = fetchLatestJarAsset();
         if (asset == null || asset.downloadUrl().isBlank()) {
@@ -113,6 +259,8 @@ public class GithubUpdater {
         File tempOutput = new File(output.getParentFile(), STAGED_UPDATE_FILENAME + ".tmp");
         try {
             downloadAssetToFile(asset.downloadUrl(), tempOutput);
+            ReleaseAssetVerifier.verifySha256(tempOutput.toPath(), asset.digest());
+            requireDashDescriptor(tempOutput);
             if (output.exists() && !output.delete()) {
                 logger.warn("[Updater] Could not remove previous staged update — overwriting.");
             }
@@ -120,6 +268,14 @@ public class GithubUpdater {
                 logger.warn("[Updater] Failed to finalise staged update file.");
                 tempOutput.delete();
                 return false;
+            }
+            // Record what was staged, so applying it on shutdown can re-check version and digest.
+            java.util.Properties meta = new java.util.Properties();
+            meta.setProperty("version", releaseTag == null ? "" : releaseTag);
+            meta.setProperty("sha256", sha256Hex(output));
+            File metaFile = resolveStagedMetaFile();
+            try (java.io.OutputStream metaOut = java.nio.file.Files.newOutputStream(metaFile.toPath())) {
+                meta.store(metaOut, "FabricDash staged update");
             }
             logger.info("[Updater] Update downloaded successfully and staged as {}. It will be applied on next restart.",
                     STAGED_UPDATE_FILENAME);
@@ -140,6 +296,12 @@ public class GithubUpdater {
     public boolean applyUpdateOnShutdown() {
         File staged = resolveStagedUpdateFile();
         if (staged == null || !staged.exists()) {
+            return false;
+        }
+        if (!stagedUpdateIsTrusted(staged)) {
+            logger.warn("[Updater] Not applying '{}': it was not staged by this updater, is not newer than the running"
+                    + " version or changed after download. Remove it, or stage the update again from the panel.",
+                    staged.getName());
             return false;
         }
 
@@ -166,6 +328,10 @@ public class GithubUpdater {
             }
 
             if (staged.renameTo(finalJar)) {
+                File metaFile = resolveStagedMetaFile();
+                if (metaFile != null) {
+                    metaFile.delete();
+                }
                 logger.info("[Updater] Update applied! '{}' will be loaded on the next server start.",
                         targetJarName);
                 return true;
@@ -237,23 +403,87 @@ public class GithubUpdater {
                 return null;
             }
 
+            // Every release ships one jar per Minecraft version (fabricdash-mc1.21.11-4.5.jar): only the jar for the
+            // running version may be installed, otherwise the mod would not load after the update. The name must match
+            // the release pattern exactly and the download must come from a GitHub release host.
+            String mc = dash.web.ModPlatform.minecraftVersion();
+            if (mc == null || mc.isBlank()) {
+                return null;
+            }
+            Pattern releaseJarName = Pattern.compile("^" + Pattern.quote(assetKeyword.isBlank() ? "fabricdash" : assetKeyword)
+                    + "-mc" + Pattern.quote(mc.trim()) + "-[0-9][0-9A-Za-z.+\\-]*\\.jar$", Pattern.CASE_INSENSITIVE);
+            ReleaseAsset found = null;
             for (String assetObject : splitTopLevelObjects(assetsArray)) {
                 String name = extractJsonStringField(assetObject, "name");
-                if (name == null || !name.toLowerCase().endsWith(".jar")) {
+                if (name == null || !releaseJarName.matcher(name).matches()) {
+                    continue;
+                }
+                String lowerName = name.toLowerCase();
+                if (lowerName.contains("sources") || lowerName.contains("javadoc") || lowerName.contains("-api")) {
                     continue;
                 }
 
                 String browserDownloadUrl = extractJsonStringField(assetObject, "browser_download_url");
-                if (browserDownloadUrl != null && !browserDownloadUrl.isBlank()) {
-                    return new ReleaseAsset(name, browserDownloadUrl);
+                if (browserDownloadUrl == null || browserDownloadUrl.isBlank()) {
+                    continue;
                 }
+                String host;
+                try {
+                    host = java.net.URI.create(browserDownloadUrl).getHost();
+                } catch (IllegalArgumentException ex) {
+                    host = null;
+                }
+                if (host == null || !RELEASE_HOSTS.contains(host.toLowerCase())) {
+                    logger.warn("[Updater] Ignoring release asset '{}': unexpected download host.", name);
+                    continue;
+                }
+                if (found != null) {
+                    logger.warn("[Updater] The release lists more than one jar for this Minecraft version; refusing to guess.");
+                    return null;
+                }
+                found = new ReleaseAsset(name, browserDownloadUrl, extractJsonStringField(assetObject, "digest"));
             }
+            return found;
         } catch (IOException ex) {
             if (System.currentTimeMillis() >= rateLimitBackoffUntilMs) {
                 logger.warn("[Updater] Failed to resolve update asset: {}", ex.getMessage());
             }
         }
         return null;
+    }
+
+    private String resolveConfiguredRepo() {
+        String configured = null;
+        try {
+            if (FabricDash.getConfig() != null) {
+                configured = FabricDash.getConfig().getString("updater.github-repo", DEFAULT_REPO);
+            }
+        } catch (Exception ignored) {
+        }
+        String repo = configured == null || configured.isBlank() ? DEFAULT_REPO : configured.trim();
+        repo = repo.replace("https://github.com/", "").replace("http://github.com/", "");
+        while (repo.startsWith("/")) {
+            repo = repo.substring(1);
+        }
+        while (repo.endsWith("/")) {
+            repo = repo.substring(0, repo.length() - 1);
+        }
+        if (!repo.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")) {
+            logger.warn("[Updater] Invalid updater.github-repo '{}'; falling back to {}.", repo, DEFAULT_REPO);
+            return DEFAULT_REPO;
+        }
+        return repo;
+    }
+
+    private String resolveConfiguredAssetKeyword() {
+        String configured = null;
+        try {
+            if (FabricDash.getConfig() != null) {
+                configured = FabricDash.getConfig().getString("updater.asset-keyword", DEFAULT_ASSET_KEYWORD);
+            }
+        } catch (Exception ignored) {
+        }
+        return configured == null ? DEFAULT_ASSET_KEYWORD : configured.trim().toLowerCase();
     }
 
     private String fetchLatestReleaseJson() throws IOException {
@@ -268,7 +498,16 @@ public class GithubUpdater {
             if (cached != null) {
                 return cached;
             }
+            lastCheckError = "GitHub rate limit reached; checks resume at "
+                    + java.time.LocalTime.ofInstant(java.time.Instant.ofEpochMilli(rateLimitBackoffUntilMs),
+                            java.time.ZoneId.systemDefault()).withNano(0).withSecond(0) + ".";
             throw new IOException("GitHub API rate limit active until epoch-second " + (rateLimitBackoffUntilMs / 1000));
+        }
+
+        // A failed check is remembered for a minute: with GitHub unreachable every page render would otherwise wait
+        // for the full connect/read timeouts again.
+        if (lastFailureAt > 0 && now - lastFailureAt < FAILURE_RETRY_MS) {
+            throw new IOException(lastCheckError == null ? "The update check failed recently." : lastCheckError);
         }
 
         try {
@@ -277,9 +516,20 @@ public class GithubUpdater {
             cachedLatestReleaseFetchedAt = now;
             rateLimitBackoffUntilMs = 0L;
             warnedRateLimited = false;
+            lastCheckError = null;
+            lastFailureAt = 0L;
+            lastCheckAt = now;
             return json;
         } catch (HttpStatusException ex) {
             markRateLimitBackoff(ex, now);
+            lastFailureAt = now;
+            lastCheckAt = now;
+            lastCheckError = describeCheckFailure(ex);
+            throw ex;
+        } catch (IOException ex) {
+            lastFailureAt = now;
+            lastCheckAt = now;
+            lastCheckError = describeCheckFailure(ex);
             throw ex;
         }
     }
@@ -417,40 +667,14 @@ public class GithubUpdater {
         }
 
         try (InputStream in = connection.getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            return readBoundedUtf8(in, 16 * 1024 * 1024);
         } finally {
             connection.disconnect();
         }
     }
 
     private void downloadAssetToFile(String assetApiUrl, File targetFile) throws IOException {
-        downloadAssetToFileInternal(assetApiUrl, targetFile);
-    }
-
-    private void downloadAssetToFileInternal(String assetApiUrl, File targetFile) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(assetApiUrl).openConnection();
-        connection.setRequestMethod("GET");
-        connection.setConnectTimeout(10_000);
-        connection.setReadTimeout(60_000);
-        connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("Accept", "application/octet-stream");
-        connection.setRequestProperty("User-Agent", "FabricDash-Updater");
-
-        int code = connection.getResponseCode();
-        if (code < 200 || code >= 400) {
-            String body = readResponseBody(connection);
-            throw new HttpStatusException(
-                    buildHttpErrorMessage("Asset download", assetApiUrl, code, body, connection),
-                    code,
-                    connection.getHeaderField("X-RateLimit-Remaining"),
-                    connection.getHeaderField("X-RateLimit-Reset"));
-        }
-
-        try (InputStream in = connection.getInputStream(); FileOutputStream out = new FileOutputStream(targetFile)) {
-            in.transferTo(out);
-        } finally {
-            connection.disconnect();
-        }
+        SafeHttpDownloads.downloadPublicHttpsJar(assetApiUrl, targetFile.toPath());
     }
 
     private String normalizeVersion(String version) {
@@ -513,13 +737,22 @@ public class GithubUpdater {
             return;
         }
 
-        long resetMs = nowMs + RATE_LIMIT_BACKOFF_MS;
+        long fallbackReset = nowMs + 60_000L;
+        long resetMs = fallbackReset;
+        if (ex.rateLimitReset != null && !ex.rateLimitReset.isBlank()) {
+            try {
+                resetMs = Long.parseLong(ex.rateLimitReset.trim()) * 1000L;
+            } catch (NumberFormatException ignored) {
+                resetMs = fallbackReset;
+            }
+        }
+
         rateLimitBackoffUntilMs = Math.max(rateLimitBackoffUntilMs, resetMs);
         if (!warnedRateLimited) {
             warnedRateLimited = true;
-            long hours = Math.max(1L, (rateLimitBackoffUntilMs - nowMs) / (60L * 60L * 1000L));
-            logger.warn("[Updater] GitHub rate limit reached. Pausing automatic update checks for ~{}h (until epoch-second {}). Manual 'Scan for Updates' can still force a retry.",
-                    hours, rateLimitBackoffUntilMs / 1000L);
+            long seconds = Math.max(1L, (rateLimitBackoffUntilMs - nowMs) / 1000L);
+            logger.warn("[Updater] GitHub rate limit reached. Pausing update checks for ~{}s (until epoch-second {}).",
+                    seconds, rateLimitBackoffUntilMs / 1000L);
         }
     }
 
@@ -528,10 +761,18 @@ public class GithubUpdater {
             if (err == null) {
                 return "";
             }
-            return new String(err.readAllBytes(), StandardCharsets.UTF_8).trim();
+            return new String(err.readNBytes(4096), StandardCharsets.UTF_8).trim();
         } catch (IOException ignored) {
             return "";
         }
+    }
+
+    private String readBoundedUtf8(InputStream input, int maxBytes) throws IOException {
+        byte[] bytes = input.readNBytes(maxBytes + 1);
+        if (bytes.length > maxBytes) {
+            throw new IOException("GitHub response exceeds the configured size limit.");
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     private String buildHttpErrorMessage(String prefix, String endpoint, int statusCode, String responseBody,
@@ -574,6 +815,6 @@ public class GithubUpdater {
         }
     }
 
-    private record ReleaseAsset(String name, String downloadUrl) {
+    private record ReleaseAsset(String name, String downloadUrl, String digest) {
     }
 }

@@ -1,4 +1,0 @@
-accessWidener	v2	named
-
-accessible	field	net/minecraft/server/MinecraftServer	tickTimes	[J
-accessible	field	net/minecraft/server/network/ServerCommonNetworkHandler	latency	I

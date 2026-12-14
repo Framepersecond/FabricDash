@@ -208,12 +208,20 @@ public class FabricConfig {
     /**
      * Writes the current config values to the specified file.
      */
-    public void save(Path targetPath) {
+    public synchronized void save(Path targetPath) {
         if (targetPath == null) return;
         try {
             Files.createDirectories(targetPath.getParent());
             List<String> lines = serializeMap(values, 0);
-            Files.write(targetPath, lines, StandardCharsets.UTF_8);
+            // Temp file + atomic move: a crash never leaves a half-written config.yml.
+            Path temp = targetPath.resolveSibling(targetPath.getFileName() + ".tmp");
+            Files.write(temp, lines, StandardCharsets.UTF_8);
+            try {
+                Files.move(temp, targetPath, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException ex) {
+                Files.move(temp, targetPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
             LOGGER.error("Failed to save config to {}", targetPath, e);
         }
@@ -376,8 +384,15 @@ public class FabricConfig {
         return lines;
     }
 
+    /** A backslash followed by n or r that is not itself escaped: how a line break inside a value is written. */
+    private static final java.util.regex.Pattern LINE_BREAK_ESCAPE = java.util.regex.Pattern.compile("(?<!\\\\)\\\\[nr]");
+
     private String quoteIfNeeded(String value) {
         if (value.isEmpty()) return "\"\"";
+        if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+            // A line break must not end the line of the file (the maintenance text has two lines): written as \n inside quotes.
+            return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "\\r").replace("\n", "\\n") + "\"";
+        }
         if (value.contains(":") || value.contains("#") || value.contains("\"")
                 || value.startsWith(" ") || value.endsWith(" ")) {
             return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
@@ -385,11 +400,42 @@ public class FabricConfig {
         return value;
     }
 
+    /** One left-to-right pass over a double-quoted value that was written with line break escapes. */
+    private static String unescapeLineBreaks(String inner) {
+        StringBuilder out = new StringBuilder(inner.length());
+        for (int i = 0; i < inner.length(); i++) {
+            char c = inner.charAt(i);
+            if (c == '\\' && i + 1 < inner.length()) {
+                char next = inner.charAt(i + 1);
+                if (next == 'n') {
+                    out.append('\n');
+                    i++;
+                    continue;
+                }
+                if (next == 'r') {
+                    out.append('\r');
+                    i++;
+                    continue;
+                }
+                if (next == '\\' || next == '"') {
+                    out.append(next);
+                    i++;
+                    continue;
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
     private String unquoteAndUnescape(String value) {
         if (value == null) {
             return null;
         }
         String s = value.trim();
+        if (s.length() >= 2 && s.startsWith("\"") && s.endsWith("\"") && LINE_BREAK_ESCAPE.matcher(s).find()) {
+            return unescapeLineBreaks(s.substring(1, s.length() - 1));
+        }
         for (int i = 0; i < 6; i++) {
             String before = s;
             if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {

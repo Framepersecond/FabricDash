@@ -1,0 +1,11 @@
+{
+  "required": false,
+  "package": "dash.mixin",
+  "compatibilityLevel": "JAVA_${java_version}",
+  "mixins": [
+    "ScreenHandlerGuardianMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

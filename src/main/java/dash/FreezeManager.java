@@ -1,8 +1,8 @@
 package dash;
 
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Map;
 import java.util.Set;
@@ -11,14 +11,13 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Static utility class that manages frozen players.
- * In Fabric, call {@link #handleTick(MinecraftServer)} from
- * {@code ServerTickEvents.END_SERVER_TICK} to enforce freeze positions.
+ * In NeoForge, call {@link #handleTick(MinecraftServer)} from the server tick event to enforce freeze positions.
  * Call {@link #onDisconnect(UUID)} from a disconnect callback to clean up.
  */
 public class FreezeManager {
 
     private static final Set<UUID> frozenPlayers = ConcurrentHashMap.newKeySet();
-    private static final Map<UUID, Vec3d> lastPositions = new ConcurrentHashMap<>();
+    private static final Map<UUID, Vec3> lastPositions = new ConcurrentHashMap<>();
 
     public static Set<UUID> getFrozenPlayers() {
         return frozenPlayers;
@@ -56,28 +55,28 @@ public class FreezeManager {
         if (frozenPlayers.isEmpty()) return;
 
         for (UUID uuid : frozenPlayers) {
-            ServerPlayerEntity player = server.getPlayerManager().getPlayer(uuid);
+            ServerPlayer player = server.getPlayerList().getPlayer(uuid);
             if (player == null) continue;
 
-            Vec3d current = new Vec3d(player.getX(), player.getY(), player.getZ());
-            Vec3d locked = lastPositions.get(uuid);
+            Vec3 current = new Vec3(player.getX(), player.getY(), player.getZ());
+            Vec3 locked = lastPositions.get(uuid);
 
             if (locked == null) {
                 lastPositions.put(uuid, current);
-                player.setVelocity(0.0, 0.0, 0.0);
+                player.setDeltaMovement(0.0, 0.0, 0.0);
                 continue;
             }
 
             if (current.x != locked.x || current.y != locked.y || current.z != locked.z) {
-                player.teleport(
-                        player.getEntityWorld(),
+                player.teleportTo(
+                        (net.minecraft.server.level.ServerLevel) player.level(),
                         locked.x, locked.y, locked.z,
                         java.util.Set.of(),
-                        player.getYaw(), player.getPitch(),
-                        false
+                        player.getYRot(), player.getXRot(),
+                        true
                 );
             }
-            player.setVelocity(0.0, 0.0, 0.0);
+            player.setDeltaMovement(0.0, 0.0, 0.0);
         }
     }
 

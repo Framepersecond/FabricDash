@@ -20,11 +20,17 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import dash.security.BasePath;
 
 public class SsoAuthHandler implements HttpHandler {
 
     private static final long MAX_AGE_SECONDS = 300L;
     private static final ConcurrentHashMap<String, Long> USED_SIGNATURES = new ConcurrentHashMap<>();
+
+    /** The signature replay cache shared with the signed-query bootstrap in {@code AdminWebServer}. */
+    public static ConcurrentHashMap<String, Long> replayCache() {
+        return USED_SIGNATURES;
+    }
 
     private final WebAuth auth;
     private final AdminWebServer webServer;
@@ -105,13 +111,51 @@ public class SsoAuthHandler implements HttpHandler {
 
         WebAuth.BridgeSsoResult result = auth.getOrCreateBridgeUserForSso(normalizedUser);
         String sessionUser = result.username() == null ? normalizedUser : result.username();
+        // NeoDash vouches for its users with a second, role-bound signature: approve them right away.
+        String grantRole = query.getOrDefault("role", "").trim().toUpperCase(Locale.ROOT);
+        String grant = query.get("grant");
+        if (!grantRole.isBlank() && grant != null && grantRole.matches("[A-Z0-9_.-]{1,64}")
+                && FabricDash.getConfig().getBoolean("bridge.trust_neodash_roles", true)) {
+            String expectedGrant = hmacSha256Hex(normalizedUser.toLowerCase(Locale.ROOT) + ":" + timestampRaw + ":" + grantRole, bridgeSecret);
+            String normalizedGrant = BridgeSecurity.normalizeHex(grant);
+            if (expectedGrant != null && normalizedGrant.length() == expectedGrant.length()
+                    && BridgeSecurity.equalsConstantTime(expectedGrant, normalizedGrant)
+                    && auth.approveBridgeUserFromNeoDash(sessionUser, grantRole).success()) {
+                WebActionLogger.log("SSO_APPROVED_BY_NEODASH", "user=" + sessionUser + " role=" + grantRole);
+                result = new WebAuth.BridgeSsoResult(result.created(), true, sessionUser, null);
+            }
+        }
         if (!result.approved() || !isApprovedBridgeUser(sessionUser)) {
             redirect(exchange, "/waiting-room?user=" + encode(normalizedUser));
             return;
         }
 
+        persistNeoDashReturnUrls(query);
         webServer.createAuthenticatedSession(exchange, sessionUser);
         redirect(exchange, "/");
+    }
+
+    private void persistNeoDashReturnUrls(Map<String, String> query) {
+        String masterUrl = query.getOrDefault("master_url", "").trim();
+        String restartUrl = query.getOrDefault("restart_url", "").trim();
+        FabricConfig config = FabricDash.getConfig();
+        boolean changed = false;
+        if (isSafePanelUrl(masterUrl)) {
+            config.set("bridge.master_url", masterUrl);
+            changed = true;
+        }
+        if (isSafePanelUrl(restartUrl)) {
+            config.set("bridge.restart_url", restartUrl);
+            changed = true;
+        }
+        if (changed) {
+            config.save();
+        }
+    }
+
+    private boolean isSafePanelUrl(String value) {
+        String lower = value == null ? "" : value.toLowerCase(Locale.ROOT).trim();
+        return lower.startsWith("http://") || lower.startsWith("https://");
     }
 
     private boolean isReplay(String signature, long now) {
@@ -151,7 +195,8 @@ public class SsoAuthHandler implements HttpHandler {
     }
 
     private void redirect(HttpExchange exchange, String location) throws IOException {
-        exchange.getResponseHeaders().set("Location", location);
+        exchange.getResponseHeaders().set("Location",
+                BasePath.rewriteLocation(location, BasePath.forRequest(exchange, null)));
         exchange.sendResponseHeaders(302, -1);
         exchange.close();
     }
@@ -178,4 +223,3 @@ public class SsoAuthHandler implements HttpHandler {
         return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8);
     }
 }
-

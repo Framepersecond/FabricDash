@@ -1,6 +1,10 @@
 package dash;
 
+import dash.security.PasswordHasher;
+
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -18,10 +22,13 @@ public class RegistrationApprovalManager {
     public String createPending(RegistrationManager.RegistrationCode regCode, String username, String password, String ip) {
         cleanupExpired();
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
+        byte[] salt = new byte[16];
+        new SecureRandom().nextBytes(salt);
         PendingRegistration req = new PendingRegistration(
                 id,
                 username,
-                password,
+                PasswordHasher.hash(password, salt),
+                Base64.getEncoder().encodeToString(salt),
                 regCode.playerName(),
                 regCode.playerUuid(),
                 regCode.role() == null ? "MODERATOR" : regCode.role(),
@@ -63,7 +70,8 @@ public class RegistrationApprovalManager {
     public record PendingRegistration(
             String id,
             String username,
-            String password,
+            String passwordHash,
+            String passwordSalt,
             String linkedPlayer,
             String linkedUuid,
             String role,
@@ -72,4 +80,3 @@ public class RegistrationApprovalManager {
             long createdAt) {
     }
 }
-

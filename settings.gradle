@@ -1,10 +1,46 @@
 pluginManagement {
     repositories {
         maven {
+            name = 'WorkspaceOffline'
+            url = uri('../.gradle-offline-repo')
+        }
+        maven {
+            name = 'WorkspaceMaven'
+            url = uri('../.m2/repository')
+        }
+        maven {
             name = 'Fabric'
             url = 'https://maven.fabricmc.net/'
         }
         gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+    repositories {
+        maven {
+            name = 'WorkspaceOffline'
+            url = uri('../.gradle-offline-repo')
+            metadataSources {
+                gradleMetadata()
+                mavenPom()
+                artifact()
+            }
+        }
+        maven {
+            name = 'WorkspaceMaven'
+            url = uri('../.m2/repository')
+            metadataSources {
+                mavenPom()
+                artifact()
+            }
+        }
+        maven {
+            name = 'Fabric'
+            url = 'https://maven.fabricmc.net/'
+        }
+        mavenCentral()
     }
 }
 

@@ -1,7 +1,6 @@
 package dash.web;
 
 import dash.FabricDash;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -15,14 +14,14 @@ import java.util.stream.Stream;
 public final class ServerSettingsPage {
 
     public enum ServerType {
-        FABRIC
+        NEOFORGE
     }
 
     private ServerSettingsPage() {
     }
 
     public static ServerType detectServerType() {
-        return ServerType.FABRIC;
+        return ServerType.NEOFORGE;
     }
 
     public static boolean supportsPaperExtras(ServerType type) {
@@ -48,10 +47,10 @@ public final class ServerSettingsPage {
                     .append("</span></div>");
         }
 
-        return "<div class=\"rounded-2xl bg-glass-surface backdrop-blur-xl border border-glass-border overflow-hidden\">"
+        return "<div class=\"rounded-3xl bg-glass-surface backdrop-blur-xl border border-glass-border overflow-hidden\">"
                 + "<div class=\"flex items-center gap-3 px-4 py-3 border-b border-white/5\">"
                 + "<span class=\"material-symbols-outlined text-primary\">dns</span>"
-                + "<h2 class=\"text-sm font-bold text-white uppercase tracking-wider\">Server Config Files (Fabric)</h2>"
+                + "<h2 class=\"text-sm font-display font-semibold text-white tracking-tight\">Server Config Files (NeoForge)</h2>"
                 + "</div>"
                 + "<div class=\"p-3 flex flex-col gap-2\">"
                 + rows
@@ -61,9 +60,9 @@ public final class ServerSettingsPage {
     public static List<String> getConfigFilesForType(ServerType type) {
         List<String> files = new ArrayList<>();
         files.add("server.properties");
-        File launcherProps = resolveServerFile("fabric-server-launcher.properties");
-        if (launcherProps.exists()) {
-            files.add("fabric-server-launcher.properties");
+        File neoForgeServerConfig = resolveServerFile("config/neoforge-server.toml");
+        if (neoForgeServerConfig.exists()) {
+            files.add("config/neoforge-server.toml");
         }
         return files;
     }
@@ -127,7 +126,7 @@ public final class ServerSettingsPage {
             return primary;
         }
         try {
-            Path resolved = FabricDash.getServer().getPath(fileName);
+            Path resolved = FabricDash.getServer().getServerDirectory().resolve(fileName);
             if (resolved != null) {
                 File fromPath = resolved.toFile();
                 if (fromPath.exists()) {
@@ -146,6 +145,6 @@ public final class ServerSettingsPage {
         return text.replace("&", "&amp;")
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
-                .replace("\"", "&quot;");
+                .replace("\"", "&quot;").replace("'", "&#39;");
     }
 }

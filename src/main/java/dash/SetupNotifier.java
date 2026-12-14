@@ -1,12 +1,13 @@
 package dash;
 
+import dash.security.DiscordWebhookPolicy;
 import dash.web.ServerSettingsPage;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.command.CommandManager;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.text.ClickEvent;
-import net.minecraft.text.Text;
-import net.minecraft.util.Formatting;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permissions;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.ChatFormatting;
 import org.slf4j.Logger;
 
 import java.io.OutputStream;
@@ -38,41 +39,43 @@ public class SetupNotifier {
     }
 
     /**
-     * Called when a player joins the server. In FabricDash, register this via
-     * {@code ServerPlayConnectionEvents.JOIN} and call this method.
+     * Called when a player joins the server.
      */
-    public void notifyPlayer(ServerPlayerEntity player) {
-        if (!auth.isSetupRequired() || !CommandManager.OWNERS_CHECK.allows(player.getPermissions())) {
+    public void notifyPlayer(ServerPlayer player) {
+        MinecraftServer activeServer = FabricDash.getServer();
+        if (!auth.isSetupRequired()
+                || activeServer == null
+                || !player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)) {
             return;
         }
 
         String code = registrationManager.generateCode(
-                player.getUuidAsString(), player.getName().getString(), "ADMIN", List.of());
+                player.getStringUUID(), player.getName().getString(), "ADMIN", List.of());
         String setupUrl = buildSetupUrl(code);
         String baseUrl = buildSetupUrl(null);
 
-        Text clickable = Text.literal("[Dash] ").formatted(Formatting.AQUA)
-                .append(Text.literal("Panel setup is still required. Click here to open setup.")
-                        .formatted(Formatting.YELLOW, Formatting.BOLD)
-                        .styled(s -> s.withClickEvent(new ClickEvent.OpenUrl(URI.create(setupUrl)))));
+        Component clickable = Component.literal("[Dash] ").withStyle(ChatFormatting.AQUA)
+                .append(Component.literal("Panel setup is still required. Click here to open setup.")
+                        .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)
+                        .withStyle(s -> s.withClickEvent(new ClickEvent.OpenUrl(URI.create(setupUrl)))));
 
         // Delay by one tick so the player's connection is fully initialized.
         MinecraftServer server = FabricDash.getServer();
         if (server != null) {
             server.execute(() -> {
-                if (player.isDisconnected()) return;
+                if (player.hasDisconnected()) return;
 
-                player.sendMessage(Text.empty());
-                player.sendMessage(clickable);
-                player.sendMessage(Text.literal("Setup URL: " + setupUrl).formatted(Formatting.GRAY));
-                player.sendMessage(Text.literal("Code expires in 5 minutes.").formatted(Formatting.RED));
-                player.sendMessage(Text.empty());
-                player.sendMessage(Text.literal("If clicking the link doesn't work:").formatted(Formatting.GRAY));
-                player.sendMessage(Text.literal("1. Go to: ").formatted(Formatting.GRAY)
-                        .append(Text.literal(baseUrl).formatted(Formatting.WHITE)));
-                player.sendMessage(Text.literal("2. Enter code: ").formatted(Formatting.GRAY)
-                        .append(Text.literal(code).formatted(Formatting.GREEN, Formatting.BOLD)));
-                player.sendMessage(Text.empty());
+                player.sendSystemMessage(Component.empty());
+                player.sendSystemMessage(clickable);
+                player.sendSystemMessage(Component.literal("Setup URL: " + setupUrl).withStyle(ChatFormatting.GRAY));
+                player.sendSystemMessage(Component.literal("Code expires in 5 minutes.").withStyle(ChatFormatting.RED));
+                player.sendSystemMessage(Component.empty());
+                player.sendSystemMessage(Component.literal("If clicking the link doesn't work:").withStyle(ChatFormatting.GRAY));
+                player.sendSystemMessage(Component.literal("1. Go to: ").withStyle(ChatFormatting.GRAY)
+                        .append(Component.literal(baseUrl).withStyle(ChatFormatting.WHITE)));
+                player.sendSystemMessage(Component.literal("2. Enter code: ").withStyle(ChatFormatting.GRAY)
+                        .append(Component.literal(code).withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)));
+                player.sendSystemMessage(Component.empty());
             });
         }
 
@@ -81,17 +84,18 @@ public class SetupNotifier {
 
     public void sendDiscordSetupNotificationIfConfigured() {
         String webhookUrl = config.getString("setup-discord-webhook-url", "").trim();
-        if (webhookUrl.isEmpty()) {
+        if (webhookUrl.isEmpty() || !DiscordWebhookPolicy.isAllowed(webhookUrl)) {
             return;
         }
 
         CompletableFuture.runAsync(() -> {
             try {
                 String setupUrl = buildSetupUrl(null);
-                String payload = "{\"content\":\"FabricDash setup required on server. Open: "
+                String payload = "{\"content\":\"ForgeDash setup required on server. Open: "
                         + escapeJson(setupUrl) + "\"}";
 
-                HttpURLConnection connection = (HttpURLConnection) URI.create(webhookUrl).toURL().openConnection();
+                HttpURLConnection connection = (HttpURLConnection) DiscordWebhookPolicy.requireAllowed(webhookUrl).toURL().openConnection();
+                connection.setInstanceFollowRedirects(false);
                 connection.setRequestMethod("POST");
                 connection.setRequestProperty("Content-Type", "application/json");
                 connection.setDoOutput(true);
@@ -114,6 +118,7 @@ public class SetupNotifier {
 
     public static String buildSetupUrlStatic(FabricConfig config, String code) {
         String fallback = config.getString("panel-url", "").trim();
+        boolean sslEnabled = config.getBoolean("ssl-enabled", config.getBoolean("ssl.enabled", false));
         String host = normalizeHost(config.getString("server-ip", ""));
         if (!isUsableHost(host)) {
             host = normalizeHost(ServerSettingsPage.readServerPropertySafe("server-ip", ""));
@@ -127,7 +132,8 @@ public class SetupNotifier {
 
         String base = "http://" + host + ":" + FabricDash.getWebPort() + "/setup";
         if (!fallback.isEmpty()) {
-            base = fallback.endsWith("/") ? fallback + "setup" : fallback + "/setup";
+            String publicBase = normalizePublicBaseUrl(fallback, sslEnabled);
+            base = publicBase.endsWith("/") ? publicBase + "setup" : publicBase + "/setup";
         }
 
         if (code == null || code.isBlank()) {
@@ -135,6 +141,51 @@ public class SetupNotifier {
         }
 
         return base + (base.contains("?") ? "&" : "?") + "code=" + code;
+    }
+
+    public static String buildReportUrlStatic(FabricConfig config, String token) {
+        boolean sslEnabled = config.getBoolean("ssl-enabled", config.getBoolean("ssl.enabled", false));
+        String explicit = config.getString("report-url", "").trim();
+        String viaSite = dash.community.SupportModule.reportUrlBase();
+        if (explicit.isBlank() && (viaSite.startsWith("http://") || viaSite.startsWith("https://"))) {
+            return viaSite + "?token=" + token; // the public website address (public-site.base-url) and the live report path
+        }
+        String base;
+        if (!explicit.isBlank()) {
+            base = normalizePublicBaseUrl(explicit, true);
+        } else if (sslEnabled) {
+            return "";
+        } else {
+            String host = normalizeHost(config.getString("server-ip", ""));
+            if (!isUsableHost(host)) host = normalizeHost(ServerSettingsPage.readServerPropertySafe("server-ip", ""));
+            if (!isUsableHost(host)) host = autoDetectHost();
+            if (!isUsableHost(host)) host = "localhost";
+            base = "http://" + addPortWhenRequired(host, FabricDash.getWebPort(), false);
+        }
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        return base + dash.community.SupportModule.reportPath() + "?token=" + token;
+    }
+
+    private static String addPortWhenRequired(String host, int port, boolean sslEnabled) {
+        if (sslEnabled || host.matches(".*:\\d+$") || host.startsWith("[") && host.contains("]:")) return host;
+        return host.contains(":") && !host.startsWith("[") ? "[" + host + "]:" + port : host + ":" + port;
+    }
+
+    private static String normalizePublicBaseUrl(String raw, boolean sslEnabled) {
+        String url = raw == null ? "" : raw.trim();
+        if (url.isBlank()) {
+            return "";
+        }
+        if (sslEnabled && url.regionMatches(true, 0, "http://", 0, 7)) {
+            url = "https://" + url.substring(7);
+        } else if (!url.regionMatches(true, 0, "http://", 0, 7)
+                && !url.regionMatches(true, 0, "https://", 0, 8)) {
+            url = (sslEnabled ? "https://" : "http://") + url;
+        }
+        while (url.endsWith("/") && url.length() > "https://".length()) {
+            url = url.substring(0, url.length() - 1);
+        }
+        return url;
     }
 
     private String escapeJson(String value) {
@@ -221,7 +272,7 @@ public class SetupNotifier {
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(2000);
                 conn.setReadTimeout(2000);
-                conn.setRequestProperty("User-Agent", "FabricDash/" + FabricDash.getModVersion());
+                conn.setRequestProperty("User-Agent", "ForgeDash/" + FabricDash.getModVersion());
                 try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String line = reader.readLine();
                     if (line != null) {
