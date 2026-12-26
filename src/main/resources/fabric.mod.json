@@ -11,7 +11,7 @@
     "homepage": "https://github.com/Framepersecond/FabricDash",
     "sources": "https://github.com/Framepersecond/FabricDash"
   },
-  "license": "All-Rights-Reserved",
+  "license": "AGPL-3.0-only",
   "icon": "assets/fabricdash/icon.png",
   "environment": "server",
   "entrypoints": {
