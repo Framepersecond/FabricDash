@@ -227,6 +227,11 @@ public class FabricConfig {
         }
     }
 
+    /** The text that {@link #save()} writes. */
+    public synchronized String saveToString() {
+        return String.join("\n", serializeMap(values, 0)) + "\n";
+    }
+
     public Path getConfigPath() {
         return configPath;
     }

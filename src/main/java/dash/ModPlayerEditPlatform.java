@@ -1066,6 +1066,11 @@ final class ModPlayerEditPlatform implements PlayerEditPlatform {
     }
 
     @Override
+    public Integer standing(String world, int x, int z) {
+        return entityWorld().standing(world, x, z);
+    }
+
+    @Override
     public BulkRemove removeEntities(List<String> ids) {
         return ModOperations.onServer(server, () -> {
             int removed = 0;

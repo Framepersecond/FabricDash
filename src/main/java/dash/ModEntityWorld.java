@@ -4,6 +4,7 @@ import dash.playeredit.EntityMapTiles;
 import dash.playeredit.PlayerEditPlatform;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.GlobalPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -181,12 +182,13 @@ final class ModEntityWorld {
      * The loaded chunks. The game has no public list of them, but chunks are loaded in connected areas around players, forced
      * chunks and everything else that keeps an area alive: starting there and at every chunk with an entity, the search follows
      * the loaded neighbours. An area without any player, entity or forced chunk stays unknown.
+     * Null when the server did not answer.
      */
     long[] loaded(String world) {
         ArrayDeque<long[]> open = new ArrayDeque<>();
         Set<Long> seen = new HashSet<>();
         List<Long> found = new ArrayList<>();
-        boolean started = Boolean.TRUE.equals(ModOperations.onServer(server, () -> {
+        Boolean started = ModOperations.onServer(server, () -> {
             ServerLevel level = level(world);
             if (level == null) {
                 return false;
@@ -201,7 +203,10 @@ final class ModEntityWorld {
                 seed(open, seen, e.getBlockX() >> 4, e.getBlockZ() >> 4);
             }
             return true;
-        }, null));
+        }, null);
+        if (started == null) {
+            return null;
+        }
         while (started && !open.isEmpty() && found.size() < MAX_CHUNKS) {
             Boolean ok = ModOperations.onServer(server, () -> {
                 ServerLevel level = level(world);
@@ -226,7 +231,10 @@ final class ModEntityWorld {
                 }
                 return true;
             }, null);
-            if (!Boolean.TRUE.equals(ok)) {
+            if (ok == null) {
+                return null;
+            }
+            if (!ok) {
                 break;
             }
         }
@@ -272,6 +280,30 @@ final class ModEntityWorld {
             pos = next;
         }
         return out;
+    }
+
+    /** Where somebody can stand in this column; null when its chunk is not loaded or the server did not answer. */
+    Integer standing(String world, int x, int z) {
+        return ModOperations.onServer(server, () -> {
+            ServerLevel level = level(world);
+            LevelChunk chunk = level == null ? null : level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+            if (chunk == null) {
+                return null;
+            }
+            BlockPos.MutableBlockPos at = new BlockPos.MutableBlockPos();
+            return EntityMapTiles.standing(level.dimensionType().minY(), chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15),
+                    level.dimensionType().hasCeiling(), y -> footing(level, chunk.getBlockState(at.set(x, y, z)), at));
+        }, null);
+    }
+
+    private static EntityMapTiles.Footing footing(ServerLevel level, BlockState b, BlockPos at) {
+        if (EntityMapTiles.hurts(BuiltInRegistries.BLOCK.getKey(b.getBlock()).getPath())) {
+            return EntityMapTiles.Footing.BAD;
+        }
+        if (!b.getCollisionShape(level, at).isEmpty()) {
+            return EntityMapTiles.Footing.GROUND;
+        }
+        return b.getFluidState().is(FluidTags.WATER) ? EntityMapTiles.Footing.WATER : EntityMapTiles.Footing.OPEN;
     }
 
     private static EntityMapTiles.Ground top(ServerLevel level, LevelChunk chunk, int cx, int cz) {

@@ -27,13 +27,15 @@ import java.util.UUID;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-public class WebAuth {
+public class WebAuth implements dash.neolink.OwnerLinkStore {
+    /** One lock for every instance: they all work on the same file, and a stale copy must never overwrite a newer one. */
+    private static final Object FILE_LOCK = new Object();
     private static final long BRIDGE_APPROVAL_TTL_MS = java.time.Duration.ofMinutes(15).toMillis();
 
     private final Path dataFolder;
     private final Logger logger;
     private final Path userFile;
-    private FabricConfig config;
+    private volatile FabricConfig config;
 
     public WebAuth(Path dataFolder, Logger logger) {
         this.dataFolder = dataFolder;
@@ -43,6 +45,12 @@ public class WebAuth {
     }
 
     public void reload() {
+        synchronized (FILE_LOCK) {
+            reloadLocked();
+        }
+    }
+
+    private void reloadLocked() {
         if (!Files.exists(userFile)) {
             try {
                 Files.createDirectories(userFile.getParent());
@@ -55,6 +63,7 @@ public class WebAuth {
         ensureDefaultRoles();
         ensureMainAdmin();
         normalizeBridgeFlagsOnLoad();
+        dropVoidOwnerLink();
         save();
     }
 
@@ -118,6 +127,7 @@ public class WebAuth {
         boolean saved = registerUser(username, password, regCode.playerName(), regCode.playerUuid(), "ADMIN", List.of());
         if (saved) {
             config.set("main-admin", username);
+            config.set(dash.neolink.OwnerLink.KEY, null); // a new owner starts without a NeoDash link
             save();
             WebActionLogger.log("SETUP_COMPLETE", "First admin '" + username + "' linked to " + regCode.playerName());
         }
@@ -151,6 +161,12 @@ public class WebAuth {
     }
 
     public BridgeSsoResult getOrCreateBridgeUserForSso(String username) {
+        synchronized (FILE_LOCK) {
+            return getOrCreateBridgeUserForSsoLocked(username);
+        }
+    }
+
+    private BridgeSsoResult getOrCreateBridgeUserForSsoLocked(String username) {
         if (username == null || username.isBlank()) {
             return new BridgeSsoResult(false, false, null, null);
         }
@@ -160,6 +176,10 @@ public class WebAuth {
             return new BridgeSsoResult(false, false, null, null); // nobody signs in before the owner claimed the panel
         }
         String normalizedUsername = username.trim();
+        if (linkedOwnerForSso(normalizedUsername) != null) {
+            // This NeoDash user belongs to the main admin (explicit link): the sign-on handles it, no second account.
+            return new BridgeSsoResult(false, false, null, null);
+        }
 
         if (isMainAdminInternal(normalizedUsername) || isLegacyAdminInternal(normalizedUsername)) {
             clearBridgeFlags(normalizedUsername);
@@ -206,6 +226,12 @@ public class WebAuth {
      * power; it only spares people the "waiting for approval" dead end. A role a local main admin set by hand wins.
      */
     public AuthResult approveBridgeUserFromNeoDash(String username, String role) {
+        synchronized (FILE_LOCK) {
+            return approveBridgeUserFromNeoDashLocked(username, role);
+        }
+    }
+
+    private AuthResult approveBridgeUserFromNeoDashLocked(String username, String role) {
         refreshConfigView();
         if (isSetupRequired()) {
             return new AuthResult(false, "setup_required");
@@ -598,6 +624,7 @@ public class WebAuth {
         config.set(userPath + ".approval_token", null);
         if ((config.getString("main-admin", "").isBlank()) && "ADMIN".equals(normalizeRole(role))) {
             config.set("main-admin", username);
+            config.set(dash.neolink.OwnerLink.KEY, null);
         }
 
         boolean saved = save();
@@ -918,6 +945,12 @@ public class WebAuth {
     }
 
     public AuthResult transferMainAdmin(String actor, String newMainAdmin) {
+        synchronized (FILE_LOCK) {
+            return transferMainAdminLocked(actor, newMainAdmin);
+        }
+    }
+
+    private AuthResult transferMainAdminLocked(String actor, String newMainAdmin) {
         refreshConfigView();
         if (actor == null || !isMainAdmin(actor)) {
             WebActionLogger.log("MAIN_ADMIN_TRANSFER_BLOCKED",
@@ -935,8 +968,13 @@ public class WebAuth {
 
         config.set("main-admin", newMainAdmin);
         config.set("main-admin-transferred-to", newMainAdmin);
+        String linkedNeoUser = config.getString(dash.neolink.OwnerLink.KEY + ".user", "");
+        config.set(dash.neolink.OwnerLink.KEY, null); // the NeoDash link belongs to the previous main admin
         boolean saved = save();
         if (saved) {
+            if (linkedNeoUser != null && !linkedNeoUser.isBlank()) {
+                WebActionLogger.log("MAIN_ADMIN_UNLINKED", "neodash_user=" + linkedNeoUser + " main_admin=" + actor + " reason=main_admin_transferred");
+            }
             WebActionLogger.log("MAIN_ADMIN_TRANSFER",
                     "actor=" + actor + " newMainAdmin=" + newMainAdmin);
             return new AuthResult(true, "ok");
@@ -945,6 +983,12 @@ public class WebAuth {
     }
 
     public AuthResult deleteUserSafe(String actor, String username) {
+        synchronized (FILE_LOCK) {
+            return deleteUserSafeLocked(actor, username);
+        }
+    }
+
+    private AuthResult deleteUserSafeLocked(String actor, String username) {
         refreshConfigView();
         if (!userExists(username)) {
             return new AuthResult(false, "user_not_found");
@@ -979,6 +1023,133 @@ public class WebAuth {
 
     public String getMainAdmin() {
         return config.getString("main-admin", "");
+    }
+
+    // ------------------------------------------------------------------ main admin linked with a NeoDash user
+
+    /**
+     * The main admin a verified NeoDash sign-on for {@code ssoUser} belongs to, or null. Only the explicit link counts: a
+     * NeoDash user who merely has the main admin's name gets nothing here.
+     */
+    public String linkedOwnerForSso(String ssoUser) {
+        refreshConfigView();
+        dash.neolink.OwnerLink link = ownerLink();
+        return link != null && link.covers(ssoUser) ? link.owner() : null;
+    }
+
+    /** Whether a session that was opened through the link may go on. */
+    public boolean ownerLinkCovers(String ssoUser, String owner) {
+        dash.neolink.OwnerLink link = ownerLink();
+        return link != null && link.owner().equals(owner) && link.covers(ssoUser);
+    }
+
+    /** The account has a password of its own in this panel (also the single admin account of old versions). */
+    public boolean hasPassword(String username) {
+        return username != null && (userExists(username)
+                || (config.contains("admin.hash") && username.equals(config.getString("admin.username", ""))));
+    }
+
+    @Override
+    public dash.neolink.OwnerLink ownerLink() {
+        dash.neolink.OwnerLink link = storedOwnerLink();
+        return link != null && link.validFor(getMainAdmin(), hasPassword(getMainAdmin()), !isSetupRequired()) ? link : null;
+    }
+
+    private dash.neolink.OwnerLink storedOwnerLink() {
+        String key = dash.neolink.OwnerLink.KEY;
+        return config.contains(key) ? new dash.neolink.OwnerLink(config.getString(key + ".user", ""),
+                config.getString(key + ".main-admin", ""), config.getLong(key + ".since", 0L)) : null;
+    }
+
+    private void dropVoidOwnerLink() {
+        dash.neolink.OwnerLink stored = storedOwnerLink();
+        if (stored != null && ownerLink() == null) {
+            config.set(dash.neolink.OwnerLink.KEY, null);
+            WebActionLogger.log("MAIN_ADMIN_UNLINKED", "neodash_user=" + stored.neoUser() + " main_admin=" + stored.owner()
+                    + " reason=main_admin_changed");
+        }
+    }
+
+    @Override
+    public List<Candidate> ownerLinkCandidates() {
+        List<Candidate> out = new ArrayList<>();
+        for (UserInfo user : getUsers().values()) {
+            if (user.bridgeUser() && !user.mainAdmin() && !isLegacyAdminInternal(user.username()) && userExists(user.username())) {
+                out.add(new Candidate(user.username(), user.role(), user.bridgeApproved()));
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public String linkOwner(String actor, String neoUser) {
+        synchronized (FILE_LOCK) {
+            refreshConfigView();
+            String owner = getMainAdmin();
+            if (isSetupRequired() || owner.isBlank() || !owner.equals(actor)) {
+                return "not_main";
+            }
+            if (!hasPassword(owner) || config.getBoolean("users." + owner + ".is_bridge_user", false)) {
+                return "own_account";
+            }
+            if (ownerLink() != null) {
+                return "already";
+            }
+            if (ownerLinkCandidates().stream().noneMatch(c -> c.name().equals(neoUser))) {
+                return "account";
+            }
+            // NeoDash signs names without upper and lower case: every spelling is the same person and goes with it.
+            List<String> remove = new ArrayList<>();
+            for (String name : config.getConfigurationSection("users").getKeys(false)) {
+                if (dash.neolink.OwnerLink.sameUser(name, neoUser)) {
+                    if (!config.getBoolean("users." + name + ".is_bridge_user", false)) {
+                        return "same_name";
+                    }
+                    remove.add(name);
+                }
+            }
+            FabricConfig next = FabricConfig.loadConfiguration(userFile);
+            if (!next.contains("users." + neoUser)) {
+                return "save"; // the file could not be read: never write an almost empty one back
+            }
+            String languageKey = userExists(owner) ? "users." + owner + ".ui_language" : "admin.ui_language";
+            String language = next.getString("users." + neoUser + ".ui_language", "");
+            if (!next.contains(languageKey) && language != null && !language.isBlank()) {
+                next.set(languageKey, language);
+            }
+            for (String name : remove) {
+                next.set("users." + name, null);
+            }
+            next.set(dash.neolink.OwnerLink.KEY + ".user", neoUser);
+            next.set(dash.neolink.OwnerLink.KEY + ".main-admin", owner);
+            next.set(dash.neolink.OwnerLink.KEY + ".since", System.currentTimeMillis());
+            // The link and the deletion are one write: either both happened or neither.
+            if (!write(next)) {
+                refreshConfigView();
+                return "save";
+            }
+            config = next;
+            return null;
+        }
+    }
+
+    @Override
+    public String unlinkOwner(String actor) {
+        synchronized (FILE_LOCK) {
+            refreshConfigView();
+            if (actor == null || !actor.equals(getMainAdmin())) {
+                return "not_main";
+            }
+            if (storedOwnerLink() == null) {
+                return "not_linked";
+            }
+            config.set(dash.neolink.OwnerLink.KEY, null);
+            if (!save()) {
+                refreshConfigView();
+                return "save";
+            }
+            return null;
+        }
     }
 
     /** Per-user UI language code (e.g. "en", "de"). Falls back to "en" when unset. */
@@ -1397,16 +1568,46 @@ public class WebAuth {
     }
 
     private boolean save() {
-        config.save(userFile);
-        FilePermissions.ownerReadWrite(userFile);
-        return true;
+        synchronized (FILE_LOCK) {
+            return write(config);
+        }
+    }
+
+    /** Writes a complete copy first and then puts it in place, so an interrupted write never leaves half a file. */
+    private boolean write(FabricConfig content) {
+        try {
+            Path target = userFile;
+            if (Files.exists(target)) {
+                target = target.toRealPath();
+            }
+            Path next = target.resolveSibling(target.getFileName() + ".new");
+            Files.deleteIfExists(next);
+            Files.createFile(next);
+            FilePermissions.ownerReadWrite(next);
+            Files.writeString(next, content.saveToString(), StandardCharsets.UTF_8);
+            try {
+                Files.move(next, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException notReplaceable) {
+                // For example a single file mounted into a container: it can be written but not replaced.
+                Files.copy(next, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Files.deleteIfExists(next);
+            }
+            FilePermissions.ownerReadWrite(target);
+            return true;
+        } catch (IOException e) {
+            logger.error("Failed to save web-users.yml", e);
+            return false;
+        }
     }
 
     private void refreshConfigView() {
-        if (!Files.exists(userFile)) {
-            return;
+        synchronized (FILE_LOCK) {
+            if (!Files.exists(userFile)) {
+                return;
+            }
+            config = FabricConfig.loadConfiguration(userFile);
         }
-        config = FabricConfig.loadConfiguration(userFile);
     }
 
     private boolean isMainAdminInternal(String username) {

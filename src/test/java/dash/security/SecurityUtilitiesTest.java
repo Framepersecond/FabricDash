@@ -70,8 +70,9 @@ public final class SecurityUtilitiesTest {
         CommunityTest.run();
         PublicPagesTest.run();
         GuideTest.run();
-        ReportIdentityTest.run(); PanelClaimTest.run(); AdpViewsTest.run(); SessionRepairTest.run(); ChatPresetsTest.run(); EntityToolsTest.run();
+        ReportIdentityTest.run(); PanelClaimTest.run(); OwnerLinkTest.run(); AdpViewsTest.run(); SessionRepairTest.run(); ChatPresetsTest.run(); EntityToolsTest.run();
         UptimeStripTest.run();
+        GraphsTest.run();
         BackupDiffTest.run();
         PublicSiteTest.run();
         FollowupTest.run();
