@@ -125,7 +125,7 @@ public class WebActionLogger {
     }
 
     public static void logPluginAction(String action, String pluginName, String ip) {
-        log("PLUGIN_" + action.toUpperCase(), "Plugin: " + pluginName + " from " + ip, null, ip);
+        log("PLUGIN_" + action.toUpperCase(), "Mod: " + pluginName + " from " + ip, null, ip);
     }
 
     public static void logSettingChange(String setting, String value, String ip) {

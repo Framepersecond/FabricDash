@@ -76,12 +76,14 @@ public class WebAuth {
         if (!config.isConfigurationSection("users")) {
             return false;
         }
+        List<dash.security.PanelClaim.Account> accounts = new ArrayList<>();
         for (String username : config.getSectionKeys("users")) {
-            if (userHasPermission(username, "dash.web.users.manage") && userHasPermission(username, "dash.web.settings.write")) {
-                return true;
-            }
+            accounts.add(new dash.security.PanelClaim.Account(username,
+                    config.getBoolean("users." + username + ".is_bridge_user", false),
+                    userHasPermission(username, "dash.web.users.manage") && userHasPermission(username, "dash.web.settings.write")));
         }
-        return false;
+        return dash.security.PanelClaim.claimed(config.getString("main-admin", ""),
+                config.getString("main-admin-transferred-to", ""), accounts);
     }
 
     public boolean register(String username, String password) {
@@ -109,7 +111,7 @@ public class WebAuth {
 
         RegistrationManager regManager = FabricDash.getRegistrationManager();
         RegistrationManager.RegistrationCode regCode = regManager.validateAndConsume(code);
-        if (regCode == null) {
+        if (regCode == null || !dash.security.PanelClaim.codeMayClaim(regCode.role())) {
             return false;
         }
 
@@ -154,6 +156,9 @@ public class WebAuth {
         }
 
         refreshConfigView();
+        if (isSetupRequired()) {
+            return new BridgeSsoResult(false, false, null, null); // nobody signs in before the owner claimed the panel
+        }
         String normalizedUsername = username.trim();
 
         if (isMainAdminInternal(normalizedUsername) || isLegacyAdminInternal(normalizedUsername)) {
@@ -202,6 +207,9 @@ public class WebAuth {
      */
     public AuthResult approveBridgeUserFromNeoDash(String username, String role) {
         refreshConfigView();
+        if (isSetupRequired()) {
+            return new AuthResult(false, "setup_required");
+        }
         if (username == null || !userExists(username)) {
             return new AuthResult(false, "user_not_found");
         }
@@ -287,6 +295,9 @@ public class WebAuth {
 
     public AuthResult approveBridgeByToken(String token, boolean allow, String defaultRole) {
         refreshConfigView();
+        if (allow && isSetupRequired()) {
+            return new AuthResult(false, "setup_required");
+        }
         if (token == null || token.isBlank()) {
             return new AuthResult(false, "invalid_token");
         }
@@ -923,6 +934,7 @@ public class WebAuth {
         }
 
         config.set("main-admin", newMainAdmin);
+        config.set("main-admin-transferred-to", newMainAdmin);
         boolean saved = save();
         if (saved) {
             WebActionLogger.log("MAIN_ADMIN_TRANSFER",
@@ -1072,6 +1084,8 @@ public class WebAuth {
                     root + ".playerUuid", root + ".minecraftUuid", root + ".uuid");
             String configuredName = firstConfigured(root + ".linkedPlayer", root + ".player",
                     root + ".playerName", root + ".minecraftPlayer", root + ".minecraftName");
+            // NeoDash sign-on stores its own account name here; it is not a Minecraft player and proves nothing in game.
+            if ("BRIDGE".equalsIgnoreCase(configuredUuid)) continue;
             if (configuredName.isBlank()) configuredName = user.linkedPlayer();
             if (user.username().equalsIgnoreCase(config.getString("admin.username", ""))) {
                 if (configuredUuid.isBlank()) configuredUuid = firstConfigured("admin.linkedUuid", "admin.playerUuid", "admin.uuid");
@@ -1136,6 +1150,12 @@ public class WebAuth {
             return 0;
         }
         String role = normalizeRole(config.getString("users." + username + ".role", "MODERATOR"));
+        return getRoleValueInternal(role);
+    }
+
+    /** The rank value of a role by name (for "this role or higher" checks). */
+    public int roleValueOf(String role) {
+        refreshConfigView();
         return getRoleValueInternal(role);
     }
 
@@ -1281,6 +1301,12 @@ public class WebAuth {
 
     private void ensureMainAdmin() {
         String configured = config.getString("main-admin", "");
+        if (!configured.isBlank() && config.getBoolean("users." + configured + ".is_bridge_user", false) && isSetupRequired()) {
+            // Older versions made the first NeoDash visitor the main admin. Take that back: the owner claims in the game.
+            config.set("main-admin", null);
+            WebActionLogger.log("MAIN_ADMIN_REVOKED", "user=" + configured + " reason=panel_never_claimed_in_game");
+            configured = "";
+        }
         if (!configured.isBlank() && (userExists(configured) || configured.equals(config.getString("admin.username", "")))) {
             return;
         }
@@ -1296,7 +1322,7 @@ public class WebAuth {
 
         for (String username : config.getSectionKeys("users")) {
             String role = normalizeRole(config.getString("users." + username + ".role", "MODERATOR"));
-            if ("ADMIN".equals(role)) {
+            if ("ADMIN".equals(role) && !config.getBoolean("users." + username + ".is_bridge_user", false)) {
                 config.set("main-admin", username);
                 return;
             }

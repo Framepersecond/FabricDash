@@ -4,6 +4,8 @@ buildscript {
     // day and is the 26.3-capable build of the same line 26.2 already uses, so
     // 26.2 stays pinned to the 1.17.20 it shipped with.
     def requestedLoom = [
+            '26.4.1' : '1.20.2',
+            '26.4'   : '1.20.2',
             '26.3'   : '1.17.21',
             '26.2'   : '1.17.20',
             '26.1.2' : '1.17.20',
@@ -45,7 +47,9 @@ def dashTargets = [
         '26.1.1' : [minecraft: '26.1.1',  minecraftDependency: '=26.1.1',  fabric: '0.145.4+26.1.1',  java: 25],
         '26.1.2' : [minecraft: '26.1.2',  minecraftDependency: '=26.1.2',  fabric: '0.155.3+26.1.2',  java: 25],
         '26.2'   : [minecraft: '26.2',    minecraftDependency: '=26.2',    fabric: '0.161.0+26.2',    java: 25],
-        '26.3'   : [minecraft: '26.3',    minecraftDependency: '=26.3',    fabric: '0.163.0+26.3',    java: 25]
+        '26.3'   : [minecraft: '26.3',    minecraftDependency: '=26.3',    fabric: '0.163.0+26.3',    java: 25],
+        '26.4'   : [minecraft: '26.4',     minecraftDependency: '=26.4',     fabric: '0.170.1+26.4.1', java: 25],
+        '26.4.1' : [minecraft: '26.4.1',   minecraftDependency: '=26.4.1',   fabric: '0.170.1+26.4.1', java: 25]
 ]
 def dashTargetName = providers.gradleProperty('dash_target').orElse('26.3').get()
 def dashTarget = dashTargets[dashTargetName]
@@ -95,7 +99,14 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
     def legacyProfileTarget = dashTargetName in ['1.21', '1.21.1', '1.21.2', '1.21.3', '1.21.4', '1.21.5', '1.21.6', '1.21.7', '1.21.8']
     def generateLegacyCompatSources = tasks.register('generateLegacyCompatSources', Sync) {
         inputs.file('build.gradle')
-        from('src/main/java')
+        // Gamerules before 1.21.11 use the GameRules.Key API: the legacy PlatformGameRules replaces the registry version.
+        from('src/main/java') {
+            exclude 'dash/gamerules/PlatformGameRules.java'
+            // Entities have data components (their variants) since 1.21.5.
+            if (legacyClickEventTarget) exclude 'dash/ModEntityVariants.java'
+        }
+        from('src/legacy/java')
+        if (legacyClickEventTarget) from('src/legacy1214/java')
         into(legacyCompatSources)
         filteringCharset = 'UTF-8'
 
@@ -111,6 +122,9 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
                         .replace('source.permissions().hasPermission(Permissions.COMMANDS_OWNER)', 'source.hasPermission(4)')
                         .replace('player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)', 'player.hasPermissions(2)')
                         .replace('.dimension().identifier()', '.dimension().location()')
+                        .replace('import net.minecraft.world.entity.animal.equine.AbstractHorse;', 'import net.minecraft.world.entity.animal.horse.AbstractHorse;')
+                        .replace('import net.minecraft.world.entity.animal.golem.IronGolem;', 'import net.minecraft.world.entity.animal.IronGolem;')
+                        .replace('import net.minecraft.world.entity.npc.villager.Villager', 'import net.minecraft.world.entity.npc.Villager')
                         .replace('Identifier.tryParse(', 'ResourceLocation.tryParse(')
                         .replace('Identifier id', 'ResourceLocation id')
                         .replace('private Identifier identifier(', 'private ResourceLocation identifier(')
@@ -127,6 +141,14 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
                     transformed = transformed.replace('new ClickEvent.OpenUrl(URI.create(setupUrl))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, setupUrl)')
                             .replace('new ClickEvent.OpenUrl(URI.create(base + "/staff"))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, base + "/staff")')
                             .replace('new ClickEvent.OpenUrl(URI.create(reportUrl))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, reportUrl)')
+                            .replace('new ClickEvent.OpenUrl(URI.create(linkUrl))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, linkUrl)')
+                            .replace('new ClickEvent.SuggestCommand(suggestion)', 'new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, suggestion)')
+                            .replace('new HoverEvent.ShowText(hoverText)', 'new HoverEvent(HoverEvent.Action.SHOW_TEXT, hoverText)')
+                            .replace('new HoverEvent.ShowText(render(seg.hover()))', 'new HoverEvent(HoverEvent.Action.SHOW_TEXT, render(seg.hover()))')
+                            .replace('new ClickEvent.OpenUrl(URI.create(v))', 'new ClickEvent(ClickEvent.Action.OPEN_URL, URI.create(v).toString())')
+                            .replace('new ClickEvent.RunCommand(v)', 'new ClickEvent(ClickEvent.Action.RUN_COMMAND, v)')
+                            .replace('new ClickEvent.SuggestCommand(v)', 'new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, v)')
+                            .replace('new ClickEvent.CopyToClipboard(v)', 'new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, v)')
                 }
                 if (legacyProfileTarget) {
                     transformed = transformed
@@ -140,6 +162,15 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
                             .replace('.getGameProfile().name()', '.getGameProfile().getName()')
                 }
                 return transformed
+            }
+        }
+
+        if (legacyClickEventTarget) {
+            filesMatching('dash/ModEntityTraits.java') {
+                filter { String line -> line.replace('getVillagerData().profession().value()', 'getVillagerData().getProfession()') }
+            }
+            filesMatching('dash/ModEntityWorld.java') {
+                filter { String line -> line.replace('getForceLoadedChunks()', 'getForcedChunks()') }
             }
         }
 
@@ -189,6 +220,46 @@ if (dashTargetName == '1.21.11') {
     }
     tasks.matching { it.name == 'sourcesJar' }.configureEach {
         dependsOn generate12111CompatSources
+    }
+}
+
+if (dashTargetName.startsWith('26.4')) {
+    // Minecraft 26.4 split the command dispatcher into a parse and a suggestion tree and moved the registries into the parse context.
+    def generate264CompatSources = tasks.register('generate264CompatSources', Sync) {
+        inputs.file('build.gradle')
+        from('src/main/java')
+        into(legacyCompatSources)
+        filteringCharset = 'UTF-8'
+        filesMatching('**/*.java') {
+            filter { String line ->
+                line
+                        .replace('FabricDash.getServer().getCommands().getDispatcher().getRoot().getChild("spark") != null', '!FabricDash.getServer().getCommands().parseBox().parse("spark", net.minecraft.commands.ParseContext.of(FabricDash.getServer().createCommandSourceStack())).isEmpty()')
+                        .replace('server.getCommands().getDispatcher().getRoot().getChild("spark") != null', '!server.getCommands().parseBox().parse("spark", net.minecraft.commands.ParseContext.of(server.createCommandSourceStack())).isEmpty()')
+                        .replace('CommandBuildContext context = CommandBuildContext.simple(server.registryAccess(), server.getWorldData().enabledFeatures());', 'net.minecraft.commands.ParseContext context = net.minecraft.commands.ParseContext.of(server.createCommandSourceStack());')
+                        .replace('ItemArgument.item(context).parse(reader)', 'ItemArgument.INSTANCE.parse(reader, context)')
+                        .replace('}, Style.EMPTY);', '}, Boolean.TRUE, Style.EMPTY);')
+                        // Command arguments, rights and suggestions must be the game's own types: the old brigadier ones stop the server from starting.
+                        .replace('.suggests((ctx, builder) -> ModCmd.suggest(ctx, builder))', '.suggests(net.minecraft.commands.suggestions.SuggestionProviders.serverOnly((mc, ctx, builder) -> ModCmd.suggest(ctx, builder)))')
+                        .replace('.requires(DashCommand::canUseOwnerCommands)', '.requires(Commands.hasPermission(net.minecraft.commands.CommandPermissionLevels.LEVEL_OWNERS))')
+                        .replace('.requires(DashCommand::isConsoleSource)', '.requires(Commands.hasPermission(net.minecraft.commands.CommandPermissionLevels.LEVEL_OWNERS))')
+                        .replace('suggest(CommandContext<CommandSourceStack> ctx,', 'suggest(CommandContext<? extends net.minecraft.commands.suggestions.SuggestionContext> ctx,')
+                        .replace('Actor actor = actorOf(ctx.getSource());', 'Actor actor = ctx.getSource().entity() instanceof ServerPlayer p ? actorOf(p) : ctx.getSource().entity() == null ? Actor.ofConsole() : null;')
+                        .replace('import com.mojang.brigadier.arguments.StringArgumentType;', 'import net.minecraft.commands.arguments.StringArgument;')
+                        .replace('import com.mojang.brigadier.arguments.IntegerArgumentType;', 'import net.minecraft.commands.arguments.IntegerArgument;')
+                        .replace('if (argument instanceof IntegerArgumentType integer) {', 'if (argument instanceof net.minecraft.commands.arguments.SerializableArgument.BrigadierWrapper<T> wrapped && (Object) wrapped.argument() instanceof IntegerArgument number) { com.google.gson.JsonObject integer = IntegerArgument.TYPE.codec().codec().encodeStart(com.mojang.serialization.JsonOps.INSTANCE, number).result().map(com.google.gson.JsonElement::getAsJsonObject).orElseGet(com.google.gson.JsonObject::new);')
+                        .replace('integer.getMinimum()', 'integer.has("min") ? integer.get("min").getAsLong() : min')
+                        .replace('integer.getMaximum()', 'integer.has("max") ? integer.get("max").getAsLong() : max')
+                        .replace('StringArgumentType.', 'StringArgument.')
+                        .replace('IntegerArgumentType.', 'IntegerArgument.')
+            }
+        }
+    }
+    sourceSets.main.java.setSrcDirs([legacyCompatSources])
+    tasks.named('compileJava') {
+        dependsOn generate264CompatSources
+    }
+    tasks.matching { it.name == 'sourcesJar' }.configureEach {
+        dependsOn generate264CompatSources
     }
 }
 

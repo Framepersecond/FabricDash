@@ -3,7 +3,12 @@ package dash;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import com.mojang.brigadier.tree.CommandNode;
+import com.mojang.brigadier.tree.LiteralCommandNode;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.CommandSourceStack;
@@ -11,12 +16,19 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.ChatFormatting;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import dash.cmd.Line;
+import dash.cmd.Palette;
+import dash.cmd.StaffNotifier;
+import dash.cmd.Tr;
+import dash.cmd.Ui;
 import dash.web.PublicReportLinks;
 
 public class DashCommand {
@@ -25,13 +37,11 @@ public class DashCommand {
     }
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(
+        registerGuarded(dispatcher,
                 Commands.literal("dash")
-                        .executes(ctx -> {
-                            ctx.getSource().sendSuccess(() ->
-                                    Component.literal("Usage: /dash register [user] [rank] | /dash update | /dash port <port> | /dash restart | /dash maintenance"), false);
-                            return 1;
-                        })
+                        .executes(ctx -> ModCmd.run(ctx, ""))
+                        .then(Commands.literal("help")
+                                .executes(ctx -> ModCmd.run(ctx, "help")))
                         .then(Commands.literal("update")
                                 .executes(DashCommand::handleUpdate))
                         .then(Commands.literal("ticket")
@@ -104,11 +114,6 @@ public class DashCommand {
                                 .executes(ctx -> handleOps(ctx, "offsite", ""))
                                 .then(Commands.argument("args", StringArgumentType.greedyString())
                                         .executes(ctx -> handleOps(ctx, "offsite", StringArgumentType.getString(ctx, "args")))))
-                        .then(Commands.literal("updates")
-                                .requires(DashCommand::canUseOwnerCommands)
-                                .executes(ctx -> handleOps(ctx, "updates", ""))
-                                .then(Commands.argument("args", StringArgumentType.greedyString())
-                                        .executes(ctx -> handleOps(ctx, "updates", StringArgumentType.getString(ctx, "args")))))
                         // The public website: where to find it (console and owners).
                         .then(Commands.literal("site")
                                 .requires(DashCommand::canUseOwnerCommands)
@@ -129,11 +134,62 @@ public class DashCommand {
                                         .then(Commands.argument("rank", StringArgumentType.word())
                                                 .executes(ctx -> handleRegisterTarget(ctx,
                                                         StringArgumentType.getString(ctx, "rank"))))))
+                        // Everything else is the in-game hub of dash.cmd (tickets, whitelist, appeals, status, ...). A literal
+                        // above always wins; this catch-all hands the rest of the line to the engine, which checks the rights of
+                        // the panel account itself and offers tab completion that follows them.
+                        .then(Commands.argument("line", StringArgumentType.greedyString())
+                                .suggests((ctx, builder) -> ModCmd.suggest(ctx, builder))
+                                .executes(ctx -> ModCmd.run(ctx, StringArgumentType.getString(ctx, "line"))))
         );
     }
 
-    private static final long REPORT_COOLDOWN_MILLIS = 5L * 60L * 1000L;
+    /**
+     * Registers {@code /dash}. The server side of Brigadier offers the name of every child node when it completes a line, also
+     * the ones the sender may not use. Each first-level literal is therefore wrapped so that it only completes for senders
+     * that pass its own {@code requires}; the engine words come from {@link ModCmd#suggest} and follow the panel rights.
+     */
+    private static void registerGuarded(CommandDispatcher<CommandSourceStack> dispatcher, LiteralArgumentBuilder<CommandSourceStack> root) {
+        LiteralCommandNode<CommandSourceStack> built = root.build();
+        LiteralCommandNode<CommandSourceStack> guarded = new LiteralCommandNode<>(built.getLiteral(), built.getCommand(),
+                built.getRequirement(), built.getRedirect(), built.getRedirectModifier(), built.isFork());
+        // words that anybody may run but that only make sense for some senders are completed for those senders only
+        java.util.Map<String, java.util.function.Predicate<CommandSourceStack>> offered = java.util.Map.of(
+                "ticket", s -> s.getPlayer() != null,
+                "report", s -> s.getPlayer() != null,
+                "ui", s -> s.getPlayer() != null && canUseOwnerCommands(s),
+                "update", DashCommand::canUseOwnerCommands);
+        for (CommandNode<CommandSourceStack> child : built.getChildren()) {
+            guarded.addChild(child instanceof LiteralCommandNode<CommandSourceStack> literal
+                    ? new GuardedLiteral(literal, offered.getOrDefault(literal.getLiteral(), s -> true)) : child);
+        }
+        dispatcher.getRoot().addChild(guarded);
+    }
+
+    /** A literal that completes only for the senders that may run it. */
+    private static final class GuardedLiteral extends LiteralCommandNode<CommandSourceStack> {
+        private final java.util.function.Predicate<CommandSourceStack> offered;
+
+        GuardedLiteral(LiteralCommandNode<CommandSourceStack> source, java.util.function.Predicate<CommandSourceStack> offered) {
+            super(source.getLiteral(), source.getCommand(), source.getRequirement(), source.getRedirect(), source.getRedirectModifier(),
+                    source.isFork());
+            this.offered = offered;
+            for (CommandNode<CommandSourceStack> child : source.getChildren()) {
+                addChild(child);
+            }
+        }
+
+        @Override
+        public CompletableFuture<Suggestions> listSuggestions(CommandContext<CommandSourceStack> context, SuggestionsBuilder builder) {
+            return getRequirement().test(context.getSource()) && offered.test(context.getSource())
+                    ? super.listSuggestions(context, builder) : Suggestions.empty();
+        }
+    }
+
     private static final java.util.Map<java.util.UUID, Long> REPORT_COOLDOWN = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void fail(CommandSourceStack source, Tr tr, String english, Object... args) {
+        source.sendFailure(Component.literal(tr.t(english, args)).withStyle(ChatFormatting.RED));
+    }
 
     private static int openPlayerReportPage(CommandContext<CommandSourceStack> ctx, boolean report, String target) {
         CommandSourceStack source = ctx.getSource();
@@ -142,43 +198,56 @@ public class DashCommand {
             source.sendFailure(Component.literal("This command can only be used by players.").withStyle(ChatFormatting.RED));
             return 0;
         }
+        Tr tr = Tr.of(ModCmd.actorOf(player).locale());
         if (!FeatureFlags.enabled("tickets")) {
-            source.sendFailure(Component.literal("Tickets are currently disabled.").withStyle(ChatFormatting.RED));
+            fail(source, tr, "Tickets are currently disabled.");
             return 0;
         }
         // Anyone can run this command, so it is rate limited per player (every link is an open credential).
         long now = System.currentTimeMillis();
         Long lastReport = REPORT_COOLDOWN.get(player.getUUID());
-        if (lastReport != null && now - lastReport < REPORT_COOLDOWN_MILLIS) {
-            long wait = (REPORT_COOLDOWN_MILLIS - (now - lastReport) + 999L) / 1000L;
-            source.sendFailure(Component.literal("Please wait " + wait + " seconds before opening another report page.")
-                    .withStyle(ChatFormatting.RED));
+        // Configurable on the "Cooldowns & limits" settings tab (0 = no cooldown).
+        long cooldownMillis = dash.community.Cooldowns.windowMillis(dash.community.Cooldowns.INGAME_REPORT);
+        if (lastReport != null && now - lastReport < cooldownMillis) {
+            long wait = (cooldownMillis - (now - lastReport) + 999L) / 1000L;
+            fail(source, tr, "Please wait {0} seconds before opening another report page.", wait);
             return 0;
         }
         String name = player.getName().getString();
         if (target != null && !target.isEmpty() && !dash.security.InputRules.isPlayerName(target)) {
             target = "";
         }
-        PublicReportLinks.CreatedLink link = PublicReportLinks.create(FabricDash.getDataDir(), name, 30,
+        // The report is filed as this player (name and UUID are kept in the link); only an operator may change the name on the page.
+        boolean operator = player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+        PublicReportLinks.CreatedLink link = PublicReportLinks.createIngame(FabricDash.getDataDir(), name, player.getStringUUID(), operator, 30,
                 target == null ? "" : target, report ? "player" : "other");
         if (!link.success()) {
-            source.sendFailure(Component.literal(link.reason() == null || link.reason().isBlank()
-                    ? "The secure report page could not be created." : link.reason()).withStyle(ChatFormatting.RED));
+            if (link.reason() == null || link.reason().isBlank()) {
+                fail(source, tr, "The secure report page could not be created.");
+            } else {
+                fail(source, tr, link.reason());
+            }
             return 0;
         }
         REPORT_COOLDOWN.put(player.getUUID(), now);
         String reportUrl = SetupNotifier.buildReportUrlStatic(FabricDash.getConfig(), link.token());
         if (reportUrl.isBlank()) {
-            source.sendFailure(Component.literal(
-                    "Set Public Report URL to this FabricDash HTTPS domain in Plugin Settings first.")
-                    .withStyle(ChatFormatting.RED));
+            fail(source, tr, "Set Public Report URL to this {0} HTTPS domain in Mod Settings first.", ModCmdPlatform.INSTANCE.productName());
             return 0;
         }
-        source.sendSuccess(() -> Component.literal("[Dash] Open secure report form")
-                .withStyle(s -> s.withColor(ChatFormatting.AQUA)
-                        .withClickEvent(new ClickEvent.OpenUrl(URI.create(reportUrl)))), false);
-        source.sendSuccess(() -> Component.literal("Private one-time link. Expires in 30 minutes.")
-                .withStyle(ChatFormatting.YELLOW), false);
+        Ui ui = new Ui(tr);
+        List<Line> lines = new ArrayList<>();
+        lines.add(Line.empty());
+        lines.add(Line.empty().text("\u258C ", Palette.ACCENT).add(ui.link(tr.t("Open secure report form"), Ui.Role.PRIMARY, reportUrl,
+                tr.t("Secure report form"), tr.t("Opens a private page in your browser. The link works once."))));
+        lines.add(Line.empty().text("  ", -1).interactive(reportUrl, Palette.MUTED, false, true, null, new Line.Click(Line.ClickKind.OPEN_URL, reportUrl)));
+        Line as = Line.empty().text("  " + tr.t("Reporting as") + " ", Palette.MUTED).bold(name, Palette.TEXT);
+        if (operator) {
+            as.text("  " + tr.t("Operator: you can change the name on the page."), Palette.WARN);
+        }
+        lines.add(as);
+        lines.add(Line.empty().text("  " + tr.t("This private one-time link expires in 30 minutes."), Palette.WARN));
+        ModChat.send(player, lines);
         WebActionLogger.log("PUBLIC_REPORT_LINK_PLAYER", "reporter=" + name
                 + (target == null || target.isBlank() ? "" : " target=" + target));
         return 1;
@@ -221,32 +290,17 @@ public class DashCommand {
         return 1;
     }
 
+    /** A new ticket or report: the one notifier decides who is told (switches, panel permission, list) and adds the open button. */
     static void notifyTicketOperators(String title, String reporter) {
-        if (!FabricDash.getConfig().getBoolean("notifications.ingame.enabled", true)
-                || !FabricDash.getConfig().getBoolean("notifications.ingame.tickets", true)
-                || FabricDash.getServer() == null) return;
-        List<String> recipients = FabricDash.getConfig().getStringList("notifications.ingame.users");
-        Component notice = Component.literal("[Dash] " + title + " from " + reporter + ". Open the Tickets page.")
-                .withStyle(ChatFormatting.AQUA);
-        for (ServerPlayer online : FabricDash.getServer().getPlayerList().getPlayers()) {
-            boolean selected = recipients.stream()
-                    .anyMatch(name -> name.equalsIgnoreCase(online.getName().getString()));
-            if (selected) online.sendSystemMessage(notice);
-        }
+        String who = reporter == null || reporter.isBlank() ? "web" : reporter;
+        StaffNotifier.live(StaffNotifier.TICKETS, "New ticket", who + (title == null || title.isBlank() ? "" : ": " + title),
+                dash.feature.FeatureHost.Severity.INFO);
     }
 
+    /** A security relevant action of the panel (restart, ban, backup delete...). */
     static void notifySecurityOperators(String action, String operator) {
-        if (!FabricDash.getConfig().getBoolean("notifications.ingame.enabled", true)
-                || !FabricDash.getConfig().getBoolean("notifications.ingame.security", true)
-                || FabricDash.getServer() == null) return;
-        List<String> recipients = FabricDash.getConfig().getStringList("notifications.ingame.users");
-        Component notice = Component.literal("[Dash Security] " + action + " by " + operator + ".")
-                .withStyle(ChatFormatting.YELLOW);
-        for (ServerPlayer online : FabricDash.getServer().getPlayerList().getPlayers()) {
-            boolean selected = recipients.stream()
-                    .anyMatch(name -> name.equalsIgnoreCase(online.getName().getString()));
-            if (selected) online.sendSystemMessage(notice);
-        }
+        StaffNotifier.live(StaffNotifier.SECURITY, "Security action", action + " by " + operator,
+                dash.feature.FeatureHost.Severity.WARNING);
     }
 
     private static int handleRegisterSelf(CommandContext<CommandSourceStack> ctx) {
@@ -277,7 +331,7 @@ public class DashCommand {
         player.sendSystemMessage(Component.literal(" " + code).withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD));
         player.sendSystemMessage(Component.empty());
         player.sendSystemMessage(Component.literal(" Setup URL: ").withStyle(ChatFormatting.GRAY)
-                .append(Component.literal(setupUrl).withStyle(ChatFormatting.AQUA)));
+                .append(link(setupUrl)));
         player.sendSystemMessage(Component.empty());
         player.sendSystemMessage(Component.literal(" This code expires in 5 minutes.").withStyle(ChatFormatting.YELLOW));
         player.sendSystemMessage(Component.literal("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━").withStyle(ChatFormatting.AQUA));
@@ -323,14 +377,14 @@ public class DashCommand {
                                     .withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD)
                                     .withStyle(s -> s.withClickEvent(
                                             new ClickEvent.OpenUrl(URI.create(setupUrl))))));
-            onlineTarget.sendSystemMessage(Component.literal("Setup URL: " + setupUrl).withStyle(ChatFormatting.GRAY));
+            onlineTarget.sendSystemMessage(Component.literal("Setup URL: ").withStyle(ChatFormatting.GRAY).append(link(setupUrl)));
             onlineTarget.sendSystemMessage(Component.literal("Code expires in 5 minutes.").withStyle(ChatFormatting.RED));
         }
 
         player.sendSystemMessage(Component.literal("Invite generated for " + targetName + " (" + rank + ").")
                 .withStyle(ChatFormatting.GREEN));
         player.sendSystemMessage(Component.literal("Code: " + code).withStyle(ChatFormatting.AQUA));
-        player.sendSystemMessage(Component.literal("Setup URL: " + setupUrl).withStyle(ChatFormatting.AQUA));
+        player.sendSystemMessage(Component.literal("Setup URL: ").withStyle(ChatFormatting.AQUA).append(link(setupUrl)));
         if (onlineTarget == null) {
             player.sendSystemMessage(Component.literal("Target player not online; invite remains code-based.")
                     .withStyle(ChatFormatting.YELLOW));
@@ -399,20 +453,52 @@ public class DashCommand {
     }
 
     /** The server console only: no entity, not a command block or rcon (the console's source is named "Server"). */
-    private static boolean isConsoleSource(CommandSourceStack source) {
+    static boolean isConsoleSource(CommandSourceStack source) {
         return source.getEntity() == null && "Server".equals(source.getTextName());
     }
 
     private static int say(CommandContext<CommandSourceStack> ctx, String text) {
-        ctx.getSource().sendSuccess(() -> Component.literal(text), false);
+        ctx.getSource().sendSuccess(() -> linkify(text), false);
         return 1;
+    }
+
+    // ------------------------------------------------------------------ help and links
+
+    private static final java.util.regex.Pattern URL = java.util.regex.Pattern.compile("https?://[^\\s<>\"]+");
+
+    /** A clickable address (opens in the browser); an address the client could not open stays plain text. */
+    static MutableComponent link(String linkUrl) {
+        try {
+            URI.create(linkUrl);
+        } catch (IllegalArgumentException ex) {
+            return Component.literal(linkUrl).withStyle(ChatFormatting.AQUA);
+        }
+        return Component.literal(linkUrl).withStyle(s -> s.withColor(ChatFormatting.AQUA).withUnderlined(true)
+                .withClickEvent(new ClickEvent.OpenUrl(URI.create(linkUrl))));
+    }
+
+    /** A plain console line with every http(s) address in it made clickable. */
+    static MutableComponent linkify(String line) {
+        String text = line == null ? "" : line;
+        java.util.regex.Matcher m = URL.matcher(text);
+        MutableComponent out = Component.empty();
+        int at = 0;
+        while (m.find()) {
+            String url = m.group();
+            while (!url.isEmpty() && ".,;:)".indexOf(url.charAt(url.length() - 1)) >= 0) {
+                url = url.substring(0, url.length() - 1);
+            }
+            out.append(Component.literal(text.substring(at, m.start()))).append(link(url));
+            at = m.start() + url.length();
+        }
+        return out.append(Component.literal(text.substring(at)));
     }
 
     /**
      * {@code /dash restart|maintenance|offsite|updates ...}: console and owner-level senders (like {@code /dash api}); the
      * subcommands are the ones of the Paper plugin. The update manager can only change things from the server console.
      */
-    private static int handleOps(CommandContext<CommandSourceStack> ctx, String which, String argLine) {
+    static int handleOps(CommandContext<CommandSourceStack> ctx, String which, String argLine) {
         CommandSourceStack source = ctx.getSource();
         String actor = source.getEntity() == null ? "console" : source.getTextName();
         String[] rest = argLine == null || argLine.isBlank() ? new String[0] : argLine.trim().split("\\s+");
@@ -517,7 +603,7 @@ public class DashCommand {
         return 1;
     }
 
-    private static boolean canUseOwnerCommands(CommandSourceStack source) {
+    static boolean canUseOwnerCommands(CommandSourceStack source) {
         return source.getEntity() == null || source.permissions().hasPermission(Permissions.COMMANDS_OWNER);
     }
 

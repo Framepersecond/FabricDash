@@ -67,7 +67,7 @@ public final class McpStandardTools {
         // ---- status
         tools.add(new McpTool("get_server_status", "Server status",
                 "Current state of the Minecraft server: software and version, uptime, online and maximum players, TPS and MSPT, memory, "
-                        + "CPU load, loaded chunks, entity count, number of worlds and plugins. Read-only. Start here to judge whether the server is healthy.",
+                        + "CPU load, loaded chunks, entity count, number of worlds and mods. Read-only. Start here to judge whether the server is healthy.",
                 NO_ARGS, true, false, true, ApiScope.READ_STATUS, List.of("dash.web.stats.read", "dash.web.plugins.read"),
                 (c, a) -> serverStatus(c)));
         tools.add(new McpTool("get_performance_history", "Performance history",
@@ -75,8 +75,8 @@ public final class McpStandardTools {
                         + "recent or constant. Read-only.",
                 object(props("points", integer("How many of the newest samples to return (one sample is about one minute apart).", 1, 240, 60L))),
                 true, false, true, ApiScope.READ_STATUS, List.of("dash.web.stats.read"), McpStandardTools::performanceHistory));
-        tools.add(new McpTool("list_plugins", "Installed plugins",
-                "Plugins (Bukkit) or mods (Fabric, Forge) loaded on the server with name, version, enabled flag and authors. Read-only.",
+        tools.add(new McpTool("list_plugins", "Installed mods",
+                "Mods loaded on the server with name, version, enabled flag and authors. Read-only.",
                 NO_ARGS, true, false, true, ApiScope.READ_STATUS, List.of("dash.web.plugins.read"), (c, a) -> listPlugins(c)));
         // ---- console
         tools.add(new McpTool("read_console", "Read the console",
@@ -90,7 +90,7 @@ public final class McpStandardTools {
                 true, false, true, ApiScope.READ_CONSOLE, List.of("dash.web.console.read"), McpStandardTools::readConsole));
         tools.add(new McpTool("run_console_command", "Run a console command",
                 "Runs one command as the server console, in Minecraft syntax without the leading slash. NOT allowed for tokens, whatever the "
-                        + "scopes: stop, restart, reload, op, deop, ban-ip, pardon-ip, whitelist off, permission plugins and dash. The panel's guardrails apply "
+                        + "scopes: stop, restart, reload, op, deop, ban-ip, pardon-ip, whitelist off, permission mods and dash. The panel's guardrails apply "
                         + "(they can refuse the command or ask for an approval by another operator: then tell the human). The command runs "
                         + "asynchronously: this tool waits about a second and returns the lines printed meanwhile; a slow command prints later, "
                         + "so call read_console with `after` = the returned consoleSeq. Prefer the dedicated tools (kick_player, ban_player ...) when one fits.",
@@ -166,7 +166,7 @@ public final class McpStandardTools {
                 NO_ARGS, true, false, true, ApiScope.READ_INTELLIGENCE, List.of("dash.web.intelligence.read"),
                 (c, a) -> v1(c, "GET", "/autopilot", "view=rules", null)));
         tools.add(autopilotAct("autopilot_approve", "Approve an Autopilot action", "approve",
-                "Approves a queued Autopilot action by its journal_id: the engine then performs the planned change (for example restoring or quarantining a plugin, restarting). "
+                "Approves a queued Autopilot action by its journal_id: the engine then performs the planned change (for example restoring or quarantining a mod, restarting). "
                         + "Only approve what you or a human reviewed in autopilot_status.", true));
         tools.add(autopilotAct("autopilot_reject", "Reject an Autopilot action", "reject",
                 "Rejects a queued Autopilot action by its journal_id; nothing is changed on the server.", false));
@@ -237,7 +237,7 @@ public final class McpStandardTools {
                 object(props("path", string("Folder relative to the server folder; empty = the server folder itself.", 0, 300))),
                 true, false, true, ApiScope.READ_FILES, List.of("dash.web.files.read"), McpStandardTools::listFiles));
         tools.add(new McpTool("read_file", "Read a text file",
-                "Reads a text file of the server, for example logs/latest.log, server.properties or a plugin config. Only text files; at most 65536 bytes per call "
+                "Reads a text file of the server, for example logs/latest.log, server.properties or a mod config. Only text files; at most 65536 bytes per call "
                         + "(page through larger files with `offset` and the returned nextOffset). Secrets (passwords, tokens, keys) in the text are masked. "
                         + "The panel's own data, key files and secret files cannot be read. Read-only.",
                 object(props("path", string("File relative to the server folder, with forward slashes.", 1, 300),

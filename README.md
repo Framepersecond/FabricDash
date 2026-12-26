@@ -1,13 +1,22 @@
 # FabricDash
 
-**Version 5.0 - Material 3 Expressive interface and full language support**
+**Version 5.1 - Minecraft 26.4, Spigot and CraftBukkit, guided setup**
 
 FabricDash brings the Dash control surface to Fabric: live server operation, player care, files, verified backups, Guardian, mod maintenance and evidence-driven recovery in one self-hosted interface.
 
-[![Version](https://img.shields.io/badge/version-5.0.0-22d3ee)](#release-status)
+[![Version](https://img.shields.io/badge/version-5.1.0-22d3ee)](#release-status)
 [![Loader](https://img.shields.io/badge/loader-Fabric-22c55e)](#requirements)
-[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.x%20%7C%2026.2%20%7C%2026.3-22c55e)](#requirements)
+[![Minecraft](https://img.shields.io/badge/Minecraft-1.21.x%20%7C%2026.2%20%7C%2026.3%20%7C%2026.4-22c55e)](#requirements)
 [![Java](https://img.shields.io/badge/Java-21%20%7C%2025-f97316)](#requirements)
+
+## New in 5.1
+
+- **Minecraft 26.4 and 26.4.1** for Paper, Spigot, CraftBukkit, Purpur, Fabric and NeoForge
+- **Spigot and CraftBukkit**: every Dash module works there, not only on Paper
+- **Guided setup**: a "Set up" button leads you through a page step by step, as often as you like, and the [documentation](https://github.com/Framepersecond/Dash/tree/main/docs) explains the rest
+- **Players and entities**: slot and item editor, attributes, health and hunger, entity list with map and cleanup
+- **Your panel**: grouped navigation, themes, dashboard editor, all game rules and your own switches
+- **All 14 languages** are translated
 
 ## New in 5.0
 
@@ -93,10 +102,11 @@ State recovery is staged outside live configuration, verifies archive boundaries
 - **4.4:** ports FabricDash to the official 26.2 namespace, Java 25, Fabric Loader 0.19.3 and Fabric API 0.158.0; Operations is removed in favor of Intelligence.
 - **4.5:** restores native artifacts for every Minecraft 1.21 patch and 26.2, adds Dash AI, and expands English and Spanish across the current interface.
 - **4.5.1:** adds a native Minecraft 26.3 artifact (Fabric API 0.160.7+26.3, Loom 1.17.21, Java 25) alongside the existing targets.
+- **5.1:** adds native Minecraft 26.4 and 26.4.1 artifacts, the guided setup and the player and entity tools.
 
 ## Installation
 
-1. Put the JAR matching the exact Minecraft version in `mods`, for example `fabricdash-mc1.21.8-5.0.0.jar` or `fabricdash-mc26.3-5.0.0.jar`.
+1. Put the JAR matching the exact Minecraft version in `mods`, for example `fabricdash-mc1.21.8-5.1.0.jar` or `fabricdash-mc26.3-5.1.0.jar`.
 2. Restart the server once.
 3. Run `/dash register` as an operator.
 4. Open the one-time setup URL and create the first web admin.
@@ -132,8 +142,10 @@ Use TLS or a trusted reverse proxy and restrict the panel to staff.
 ## Requirements
 
 - Minecraft 1.21 through 1.21.11 with the matching `mc1.21.x` artifact and Java 21.
-- Minecraft 26.2 with `fabricdash-mc26.2-5.0.0.jar` and Java 25.
-- Minecraft 26.3 with `fabricdash-mc26.3-5.0.0.jar` and Java 25.
+- Minecraft 26.2 with `fabricdash-mc26.2-5.1.0.jar` and Java 25.
+- Minecraft 26.3 with `fabricdash-mc26.3-5.1.0.jar` and Java 25.
+- Minecraft 26.4 and 26.4.1 with `fabricdash-mc26.4-5.1.0.jar` or `fabricdash-mc26.4.1-5.1.0.jar` and Java 25.
+- Minecraft 26.4 and 26.4.1 with `fabricdash-mc26.4-5.1.0.jar` or `fabricdash-mc26.4.1-5.1.0.jar`, Fabric API 0.170.1+26.4.1 and Java 25.
 - Fabric Loader 0.19.5 or newer.
 - English and Spanish are selectable in Plugin Settings and stored per user; `en-GB` and `es-MX` locale variants normalize correctly.
 
@@ -141,6 +153,6 @@ Build one target with `./gradlew build -Pdash_target=1.21.8`, or build and test 
 
 ## Release Status
 
-Current release: **FabricDash 5.0.0**
+Current release: **FabricDash 5.1.0**
 
-See [RELEASE_NOTES.md](./RELEASE_NOTES.md), [GITHUB_RELEASE_4.5.md](./GITHUB_RELEASE_4.5.md) and [MODRINTH_README.md](./MODRINTH_README.md).
+See [RELEASE_NOTES.md](./RELEASE_NOTES.md) and the [releases](https://github.com/Framepersecond/FabricDash/releases).

@@ -114,13 +114,13 @@ public final class DashDoctorPage {
         String cause = lines.stream().map(String::trim)
                 .filter(line -> line.startsWith("Caused by:") || line.startsWith("Description:"))
                 .findFirst().orElse("Unknown crash");
-        String fix = "Remove the last changed plugin, check dependencies, then restart from the configured start script.";
+        String fix = "Remove the last changed mod, check dependencies, then restart from the configured start script.";
         if (joined.contains("unsupportedclassversionerror") || joined.contains("classversionerror")) {
-            fix = "Use the Java version required by this Minecraft/plugin version.";
+            fix = "Use the Java version required by this Minecraft/mod version.";
         } else if (joined.contains("noclassdeffounderror") || joined.contains("nosuchmethoderror")) {
             fix = "Install or update the missing dependency named in the stacktrace.";
         } else if (joined.contains("outofmemoryerror")) {
-            fix = "Increase memory and inspect recent plugin/world activity for leaks.";
+            fix = "Increase memory and inspect recent mod/world activity for leaks.";
         }
         return new Crash(latest.get().getFileName().toString(), modified(latest.get()), cause, fix, lines);
     }

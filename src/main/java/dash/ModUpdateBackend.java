@@ -187,6 +187,12 @@ final class ModUpdateBackend implements UpdateBackend {
         return new LabRun(false, false, false, 0L, List.of(NO_TRIAL), NO_TRIAL);
     }
 
+    /** A mod server cannot be test-booted with a verdict (see the class comment). */
+    @Override
+    public boolean trialAvailable() {
+        return false;
+    }
+
     @Override
     public boolean disablePlugin(String pluginName) {
         return false;

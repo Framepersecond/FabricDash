@@ -189,6 +189,7 @@ public class AdminWebServer {
                         actor == null || actor.isBlank() ? null : actor, ip == null || ip.isBlank() ? null : ip),
                 this::notifySecurityEvent);
         dash.securitycheck.SecurityPlatform.Holder.install(new ModSecurityPlatform(server));
+        dash.guide.GuideFacts.Holder.install(new ModGuideFacts(server));
         // A reset of somebody's second factor ends all their sessions: whoever held the old state loses it.
         this.twoFactor.setOnReset(user -> {
             int ended = sessionAccess.revokeAll(user);
@@ -372,6 +373,8 @@ public class AdminWebServer {
                 "text/javascript; charset=utf-8", "Design runtime unavailable"));
         httpServer.createContext(dash.web.I18n.runtimePath(), t -> serveBundledAsset(t, dash.web.I18n.runtime(), "text/javascript; charset=utf-8", "Language runtime unavailable"));
         httpServer.createContext(dash.web.I18n.ASSET_PREFIX, t -> serveBundledAsset(t, dash.web.I18n.dictionaryForPath(t.getRequestURI().getPath()), "text/javascript; charset=utf-8", "Language pack unavailable"));
+        httpServer.createContext(BundledPublic.ASSET_PREFIX, t -> serveBundledAsset(t, BundledPublic.bytes(t.getRequestURI().getPath()),
+                BundledPublic.contentType(t.getRequestURI().getPath()), "Page asset unavailable"));
         registerReadApi();
         httpServer.createContext("/", new PageHandler());
         httpServer.createContext("/login", new PageHandler());
@@ -517,10 +520,36 @@ public class AdminWebServer {
             ModOperations.install(server, intelligenceManager, (name, uuid) -> auth.findLinkedUser(name, uuid) != null, auth::gdprAccounts,
                     () -> autopilot == null ? null : autopilot.engine());
             FeatureRegistry.install(features);
+            installInGameCommands();
             features.start(featureHost);
         } catch (RuntimeException | LinkageError ex) {
             FabricDash.LOGGER.warn("Feature modules could not start: {}", ex.toString());
         }
+    }
+
+    /**
+     * Gives the in-game {@code /dash} commands what only this server owns: the permission and audit host, the link between a
+     * player and a panel account, and the number of active Autopilot alerts.
+     */
+    private void installInGameCommands() {
+        dash.cmd.CmdPlatform.Holder.install(ModCmdPlatform.INSTANCE);
+        dash.cmd.PanelBridge.install(featureHost, new dash.cmd.PanelBridge.Link() {
+            @Override
+            public String linkedUser(String playerName, String playerUuid) {
+                WebAuth.UserInfo user = auth.findLinkedUser(playerName, playerUuid);
+                return user == null ? "" : user.username();
+            }
+
+            @Override
+            public String roleOf(String panelUser) {
+                WebAuth.UserInfo user = auth.getUsers().get(panelUser);
+                return user == null ? "" : user.role();
+            }
+        });
+        dash.cmd.PanelBridge.alerts(() -> {
+            AutopilotHost host = autopilot;
+            return host == null || host.engine() == null ? -1 : host.engine().status().openDiagnoses();
+        });
     }
 
     /** Stops the module jobs and calls onDisable (reverse order); first step of the shutdown. Safe to call twice. */
@@ -531,6 +560,8 @@ public class AdminWebServer {
             FabricDash.LOGGER.warn("Feature modules did not stop cleanly: {}", ex.toString());
         } finally {
             ModOperations.uninstall();
+            dash.cmd.PanelBridge.uninstall(featureHost);
+            dash.cmd.CmdPlatform.Holder.uninstall(ModCmdPlatform.INSTANCE);
             FeatureRegistry.uninstall(features);
             dash.update.UpdateTools.unregister();
             dash.update.UpdateBackend.Holder.uninstall(dash.update.UpdateBackend.Holder.current());
@@ -606,6 +637,9 @@ public class AdminWebServer {
 
     private SessionInfo resolveSession(HttpExchange t) {
         SessionInfo session = resolveSessionRaw(t);
+        if (session != null && auth.isSetupRequired()) {
+            return null; // no session counts while the panel has no owner
+        }
         return session != null && twoFactorBlocked(t, session.username) ? null : session;
     }
 
@@ -809,6 +843,12 @@ public class AdminWebServer {
                         + HttpSecurity.secureCookieSuffix(t, configuredHttps()));
     }
 
+    /** Answer to a valid NeoDash sign-on while nobody owns this panel: the setup page, no account and no session. */
+    public void sendUnclaimedPage(HttpExchange t, String user, String neoDashUrl) throws IOException {
+        WebActionLogger.log("SSO_REJECTED", "user=" + user + " reason=panel_not_claimed");
+        sendResponse(t, SetupPage.renderUnclaimed(neoDashUrl));
+    }
+
     private boolean bootstrapBridgeSessionFromSignedQuery(HttpExchange t, String path) throws IOException {
         if (isAuthenticated(t)) {
             return false;
@@ -865,6 +905,10 @@ public class AdminWebServer {
             return true;
         }
 
+        if (auth.isSetupRequired()) {
+            sendUnclaimedPage(t, normalizedUser, getQueryParam(rawQuery, "master_url"));
+            return true;
+        }
         WebAuth.BridgeSsoResult result = auth.getOrCreateBridgeUserForSso(normalizedUser);
         String sessionUser = result.username() == null ? normalizedUser : result.username();
         WebAuth.UserInfo bridgeUserInfo = auth.getUsers().get(sessionUser);
@@ -970,6 +1014,21 @@ public class AdminWebServer {
     private boolean isSafePanelUrl(String value) {
         String lower = value == null ? "" : value.toLowerCase(Locale.ROOT).trim();
         return lower.startsWith("http://") || lower.startsWith("https://");
+    }
+
+    /**
+     * The main admin's own browser tells which address players can use (see {@link PublicAddress}). Only requests with a valid session
+     * of the main admin or an ADMIN get here; forwarded headers count only when the request came through a trusted proxy.
+     */
+    private void learnPublicAddress(HttpExchange t, boolean mainAdmin) {
+        try {
+            String remote = t.getRemoteAddress() == null || t.getRemoteAddress().getAddress() == null ? "" : t.getRemoteAddress().getAddress().getHostAddress();
+            boolean viaProxy = !remote.isEmpty() && !remote.equals(getClientIp(t));
+            dash.feature.PublicAddress.learn(featureHost, t instanceof com.sun.net.httpserver.HttpsExchange, t.getRequestHeaders().getFirst("Host"),
+                    t.getRequestHeaders().getFirst("X-Forwarded-Proto"), t.getRequestHeaders().getFirst("X-Forwarded-Host"), viaProxy, mainAdmin);
+        } catch (RuntimeException ex) {
+            // a failed guess must never break a page
+        }
     }
 
     private String getClientIp(HttpExchange t) {
@@ -1254,6 +1313,11 @@ public class AdminWebServer {
                 return;
             }
 
+            if (rawSession != null && "GET".equals(t.getRequestMethod())
+                    && (auth.isMainAdmin(rawSession.username) || auth.getActorRoleValue(rawSession.username) >= auth.roleValueOf("ADMIN"))) {
+                learnPublicAddress(t, auth.isMainAdmin(rawSession.username));
+            }
+
             if (bootstrapBridgeSessionFromSignedQuery(t, path)) {
                 return;
             }
@@ -1282,6 +1346,8 @@ public class AdminWebServer {
                 if (!FeatureFlags.enabled("tickets")) { sendResponseWithStatus(t, 404, "Reports are disabled"); return; }
                 String token = getQueryParam(query, "token");
                 String message = null;
+                PublicReportLinks.Outcome outcome = null;
+                Map<String, String> reportForm = Map.of();
                 String reportClient = getClientIp(t);
                 if (!publicPageLimiter.allow("report|" + reportClient)
                         || ("POST".equalsIgnoreCase(t.getRequestMethod()) && !reportSubmitLimiter.allow("submit|" + reportClient))
@@ -1292,13 +1358,18 @@ public class AdminWebServer {
                 }
                 if ("POST".equalsIgnoreCase(t.getRequestMethod())) {
                     Map<String, String> params = parseFormData(new String(readRequestBodyStrict(t, 24L * 1024L), StandardCharsets.UTF_8));
+                    reportForm = params;
                     token = params.get("token");
-                    message = PublicReportLinks.submit(FabricDash.getDataDir(), token,
+                    outcome = PublicReportLinks.submitOutcome(FabricDash.getDataDir(), token,
                             params.get("title"), params.get("body"), params.get("category"),
-                            params.get("target_player"), params.get("reporter"), params.get("contact"), params.get("website"));
-                    if (message.startsWith("Report submitted") && FabricDash.getServer() != null) {
-                        String reporter = params.getOrDefault("reporter", "Public report");
-                        String reportTitle = params.getOrDefault("title", "New public report");
+                            params.get("target_player"), params.get("reporter"), params.get("contact"), params.get("website"),
+                            params.get("evidence"));
+                    message = outcome.message();
+                    if (outcome.submitted() && FabricDash.getServer() != null) {
+                        // the reporter is the one the link names, never the value of the form field
+                        String reporter = outcome.reporter();
+                        String typedTitle = params.get("title");
+                        String reportTitle = typedTitle == null || typedTitle.isBlank() ? "New public report" : typedTitle;
                         FabricDash.getServer().execute(() -> DashCommand.notifyTicketOperators(reportTitle, reporter));
                     }
                     WebActionLogger.log("PUBLIC_REPORT_SUBMIT", "result=" + message.replaceAll("[^A-Za-z ]", ""));
@@ -1307,11 +1378,11 @@ public class AdminWebServer {
                 }
                 if (token != null && !token.isBlank()
                         && PublicReportLinks.inspect(FabricDash.getDataDir(), token) == null
-                        && (message == null || !message.startsWith("Report submitted"))) {
+                        && (outcome == null || !outcome.submitted())) {
                     // Wrong, expired or used token: counts toward the lock so tokens cannot be probed in bulk.
                     reportTokenLimiter.recordFailure(reportClient);
                 }
-                sendResponse(t, PublicReportLinks.render(FabricDash.getDataDir(), token, message));
+                sendResponse(t, PublicReportLinks.render(FabricDash.getDataDir(), token, outcome, "/report", reportForm));
                 return;
             }
 
@@ -1489,7 +1560,8 @@ public class AdminWebServer {
                         }
                     }
                     try {
-                        html = SettingsPage.render(sessionUser, auth.isMainAdmin(sessionUser), msg, updateIntervalMinutes);
+                        html = SettingsPage.render(sessionUser, auth.isMainAdmin(sessionUser), msg, updateIntervalMinutes,
+                                getQueryParam(query, dash.web.GameRulesSection.WORLD_PARAM));
                     } catch (Exception ex) {
                         FabricDash.LOGGER.warn("Failed to render settings page: " + ex.getMessage());
                         html = HtmlTemplate.page("Settings", "/settings",
@@ -3115,6 +3187,16 @@ public class AdminWebServer {
                         "dash.web.settings.distance.view", "dash.web.settings.distance.simulation")) {
                     return;
                 }
+            } else if ("gamerule".equals(action)) {
+                // Any rule the server reports: the old per-rule right, the "all gamerules" right or settings.write.
+                String ruleKey = params.get("rule");
+                if (!dash.gamerules.GameRuleCatalog.validKey(ruleKey)) {
+                    sendResponseWithStatus(t, 400, "<html><body>Invalid gamerule.</body></html>");
+                    return;
+                }
+                if (!ensureAnyPermission(t, false, dash.gamerules.GameRuleCatalog.permissionsFor(ruleKey))) {
+                    return;
+                }
             } else {
                 String requiredPermission = requiredPermissionForAction(action);
                 if (requiredPermission == null && !usesSeparateActionAuthorization(action)) {
@@ -3126,6 +3208,18 @@ public class AdminWebServer {
                         return;
                     }
                 }
+            }
+
+            if ("apply_page_setup".equals(action)) {
+                String profile = params.get("setup_profile");
+                if (profile == null || !java.util.Set.of("minimal", "normal", "full").contains(profile)) {
+                    redirect(t, "/settings?hl=page-setup&msg=" + encodeForQuery("Choose one of the page selections first."));
+                    return;
+                }
+                FeatureFlags.applySetupPreset(profile);
+                WebActionLogger.log("PAGE_SETUP", "profile=" + profile + " by " + getSessionUser(t));
+                redirect(t, "/settings?hl=page-setup&msg=" + encodeForQuery("The pages were set up again."));
+                return;
             }
 
             if ("save_feature_settings".equals(action)) {
@@ -3366,10 +3460,10 @@ public class AdminWebServer {
                 case "save_plugin_settings" -> {
                     String error = applyPluginSettings(params, t);
                     if (error != null) {
-                        redirect(t, "/plugin-settings?msg=" + encodeForQuery(error));
+                        redirect(t, "/plugin-settings?msg=" + encodeForQuery(error) + settingsTabFragment(params));
                         return;
                     }
-                    redirect(t, "/plugin-settings?msg=" + encodeForQuery("Settings saved"));
+                    redirect(t, "/plugin-settings?msg=" + encodeForQuery("Settings saved") + settingsTabFragment(params));
                 }
 
                 case "task_add" -> {
@@ -3777,8 +3871,14 @@ public class AdminWebServer {
                 }
 
                 case "staff_ticket_reply" -> {
-                    String msg = StaffPage.appendReply(FabricDash.getDataDir(), params.get("ticket_id"), sessionUser, params.get("reply"));
+                    String msg = StaffPage.appendReply(FabricDash.getDataDir(), params.get("ticket_id"), sessionUser, params.get("reply"), params.get("after_status"));
                     WebActionLogger.log("STAFF_WORKFLOW_REPLY", "user=" + sessionUser + " ticket=" + params.get("ticket_id") + " ip=" + getClientIp(t));
+                    redirect(t, "/staff?msg=" + encodeForQuery(msg));
+                }
+
+                case "staff_ticket_category" -> {
+                    String msg = StaffPage.setCategory(FabricDash.getDataDir(), params.get("ticket_id"), params.get("category"));
+                    WebActionLogger.log("STAFF_WORKFLOW_CATEGORY", "user=" + sessionUser + " ticket=" + params.get("ticket_id") + " ip=" + getClientIp(t));
                     redirect(t, "/staff?msg=" + encodeForQuery(msg));
                 }
 
@@ -4080,22 +4180,12 @@ public class AdminWebServer {
                     }
 
                     case "gamerule" -> {
-                        String ruleName = params.getOrDefault("rule", "").trim();
-                        switch (ruleName) {
-                            case "keepInventory" ->
-                                    setGameRuleBool(params, GameRules.KEEP_INVENTORY, "keepInventory", sessionUser, t);
-                            case "doMobSpawning" ->
-                                    setGameRuleBool(params, GameRules.SPAWN_MOBS, "doMobSpawning", sessionUser, t);
-                            case "doDaylightCycle" ->
-                                    setGameRuleBool(params, GameRules.ADVANCE_TIME, "doDaylightCycle", sessionUser, t);
-                            case "doWeatherCycle" ->
-                                    setGameRuleBool(params, GameRules.ADVANCE_WEATHER, "doWeatherCycle", sessionUser, t);
-                            case "mobGriefing" ->
-                                    setGameRuleBool(params, GameRules.MOB_GRIEFING, "mobGriefing", sessionUser, t);
-                            case "naturalRegeneration" ->
-                                    setGameRuleBool(params, GameRules.NATURAL_HEALTH_REGENERATION, "naturalRegeneration", sessionUser, t);
-                            default -> {
-                            }
+                        dash.gamerules.GameRuleCatalog.Change change = dash.gamerules.GameRuleCatalog.change(
+                                dash.gamerules.PlatformGameRules.get(), params.get("world"), params.get("rule"), params.get("value"));
+                        if (change.ok()) {
+                            WebActionLogger.log("GAMERULE", "user=" + sessionUser + " " + change.auditDetail() + " ip=" + getClientIp(t));
+                        } else {
+                            actionNote.set(change.message());
                         }
                     }
 
@@ -4685,7 +4775,7 @@ public class AdminWebServer {
                     changed.isEmpty() ? "no changes" : "changed " + String.join(",", changed), getClientIp(t));
             return null;
         } catch (Exception ex) {
-            FabricDash.LOGGER.warn("Failed to save plugin settings: " + ex.getMessage());
+            FabricDash.LOGGER.warn("Failed to save mod settings: " + ex.getMessage());
             return "Error: failed to save settings";
         }
     }
@@ -4843,10 +4933,10 @@ public class AdminWebServer {
             case "datapack_toggle", "datapack_delete" -> "dash.web.settings.write";
             case "file_delete", "file_rename" -> "dash.web.files.write";
             case "save_plugin_settings", "save_notification_settings", "test_notification" -> "dash.web.pluginsettings.write";
-            case "save_feature_settings" -> "dash.web.settings.write";
+            case "save_feature_settings", "apply_page_setup" -> "dash.web.settings.write";
             case "doctor_delete_crash", "doctor_mark_reviewed" -> "dash.web.settings.write";
             case "staff_ticket_create" -> null;
-            case "staff_note_create", "staff_ticket_status", "staff_ticket_reply", "staff_ticket_delete", "staff_report_link_create",
+            case "staff_note_create", "staff_ticket_status", "staff_ticket_category", "staff_ticket_reply", "staff_ticket_delete", "staff_report_link_create",
                     "staff_report_link_revoke" -> "dash.web.players.moderate";
             case "task_add", "task_toggle", "task_delete" -> "dash.web.tasks.write";
             case "operations_plan_create", "operations_plan_prepare", "operations_plan_status",
@@ -5012,6 +5102,8 @@ public class AdminWebServer {
                 serveBundledAsset(exchange, dash.web.I18n.runtime(), "text/javascript; charset=utf-8", "Language runtime unavailable");
             } else if (path.startsWith(dash.web.I18n.ASSET_PREFIX)) {
                 serveBundledAsset(exchange, dash.web.I18n.dictionaryForPath(path), "text/javascript; charset=utf-8", "Language pack unavailable");
+            } else if (BundledPublic.isAsset(path)) {
+                serveBundledAsset(exchange, BundledPublic.bytes(path), BundledPublic.contentType(path), "Page asset unavailable");
             } else {
                 return false;
             }
@@ -5290,7 +5382,7 @@ public class AdminWebServer {
         switch (action) {
             case "intel_state_restore":
                 if (!files || !plugins) {
-                    return "Restoring a snapshot can replace plugin jars: it needs the file write and plugin manage rights.";
+                    return "Restoring a snapshot can replace mod jars: it needs the file write and mod manage rights.";
                 }
                 return reason ? null : "A reason is required for this action.";
             case "intel_backup_restore":
@@ -5298,12 +5390,12 @@ public class AdminWebServer {
                 boolean code = dash.security.FileUploadPolicy.bareName(entry).endsWith(".jar")
                         || dash.security.FileUploadPolicy.isScriptOrBinary(entry);
                 if (!files || (code && !plugins)) {
-                    return "Restoring this entry needs the file write right" + (code ? " and the plugin manage right." : ".");
+                    return "Restoring this entry needs the file write right" + (code ? " and the mod manage right." : ".");
                 }
                 return null;
             case "intel_safe_quarantine":
             case "intel_safe_restore":
-                return plugins ? null : "Moving plugin jars needs the plugin manage right.";
+                return plugins ? null : "Moving mod jars needs the mod manage right.";
             case "intel_retention_apply":
                 return reason ? null : "A reason is required for this action.";
             default:
@@ -5466,6 +5558,10 @@ public class AdminWebServer {
         if ("ingame".equals(params.get("settings_scope"))) {
             config.set("notifications.ingame.enabled", params.containsKey("notifications.ingame.enabled"));
             config.set("notifications.ingame.tickets", params.containsKey("notifications.ingame.tickets"));
+            config.set("notifications.ingame.applications", params.containsKey("notifications.ingame.applications"));
+            config.set("notifications.ingame.appeals", params.containsKey("notifications.ingame.appeals"));
+            config.set("notifications.ingame.updates", params.containsKey("notifications.ingame.updates"));
+            config.set("notifications.ingame.join-summary", params.containsKey("notifications.ingame.join-summary"));
             config.set("notifications.ingame.security", params.containsKey("notifications.ingame.security"));
             config.set("notifications.ingame.autopilot", params.containsKey("notifications.ingame.autopilot"));
             config.set("notifications.ingame.users",
@@ -5677,6 +5773,12 @@ public class AdminWebServer {
             sendResponseWithStatus(t, 413, "Request body too large.");
             throw new IOException("Request rejected after exceeding the body limit.");
         }
+    }
+
+    /** "#tab" of the settings tab the browser was on (the full-page fallback of the settings save keeps it), or "". */
+    static String settingsTabFragment(Map<String, String> params) {
+        String tab = params == null ? null : params.get("ps_tab");
+        return tab != null && tab.matches("[a-z0-9-]{1,80}") ? "#" + tab : "";
     }
 
     private void redirect(HttpExchange t, String location) throws IOException {

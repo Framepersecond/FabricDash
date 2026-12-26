@@ -57,6 +57,7 @@ public final class SecurityUtilitiesTest {
         SecretRotationTest.run();
         PluginUpdatesTest.run();
         RestartTest.run();
+        OpsViewTest.run();
         MaintenanceTest.run();
         LagDetectiveTest.run();
         OffsiteTest.run();
@@ -67,11 +68,23 @@ public final class SecurityUtilitiesTest {
         LoginAlertsTest.run();
         SecurityCheckTest.run();
         CommunityTest.run();
+        PublicPagesTest.run();
+        GuideTest.run();
+        ReportIdentityTest.run(); PanelClaimTest.run(); AdpViewsTest.run(); SessionRepairTest.run(); ChatPresetsTest.run(); EntityToolsTest.run();
         UptimeStripTest.run();
         BackupDiffTest.run();
         PublicSiteTest.run();
         FollowupTest.run();
         QolFeaturesTest.run();
+        PlayerEditTest.run();
+        EntitiesTest.run();
+        W8FixesTest.run();
+        AdmSecTest.run();
+        GameRulesTest.run();
+        CustomSwitchesTest.run();
+        UiPrefsModuleTest.run();
+        SkinModuleTest.run();
+        InGameCmdTest.run();
         System.out.println("Dash security utility tests passed.");
     }
 

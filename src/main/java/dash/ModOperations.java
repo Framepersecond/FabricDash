@@ -32,6 +32,7 @@ final class ModOperations {
     private static ModGdprPlatform gdpr;
     private static ModCommunityPlatform community;
     private static ModQolPlatform qol;
+    private static ModPlayerEditPlatform playerEdit;
 
     private ModOperations() {
     }
@@ -54,6 +55,8 @@ final class ModOperations {
         dash.community.CommunityPlatform.Holder.install(community);
         qol = new ModQolPlatform(server);
         dash.qol.QolPlatform.Holder.install(qol);
+        playerEdit = new ModPlayerEditPlatform(server);
+        dash.playeredit.PlayerEditPlatform.Holder.install(playerEdit);
     }
 
     static synchronized void uninstall() {
@@ -86,6 +89,10 @@ final class ModOperations {
             dash.qol.QolPlatform.Holder.uninstall(qol);
             qol = null;
         }
+        if (playerEdit != null) {
+            dash.playeredit.PlayerEditPlatform.Holder.uninstall(playerEdit);
+            playerEdit = null;
+        }
     }
 
     /** Called by the main class when a player has joined (server thread): maintenance mode may refuse the login. */
@@ -101,6 +108,8 @@ final class ModOperations {
         if (moderation != null) {
             moderation.joined(player);
         }
+        // staff see what waits for them (a few seconds later, when the join messages are gone)
+        ModCmd.onJoin(player);
         ModCommunityPlatform communityPlatform;
         synchronized (ModOperations.class) {
             communityPlatform = community;

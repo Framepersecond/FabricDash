@@ -92,21 +92,65 @@ final class ModCommunityPlatform implements CommunityPlatform {
         return out;
     }
 
+    /** An entry that ran out is not a ban any more. */
+    private static boolean running(UserBanListEntry entry) {
+        return entry.getExpires() == null || entry.getExpires().getTime() == 0 || entry.getExpires().getTime() >= System.currentTimeMillis();
+    }
+
+    private static Ban toBan(net.minecraft.server.players.BanListEntry<?> entry, boolean byAddress) {
+        long expires = entry.getExpires() == null ? 0 : entry.getExpires().getTime();
+        return new Ban(entry.getReason() == null ? "" : entry.getReason(), entry.getCreated() == null ? 0 : entry.getCreated().getTime(),
+                entry.getSource() == null ? "" : entry.getSource(), expires, byAddress);
+    }
+
+    /**
+     * The ban of a player name: by the profiles the player can be stored under, and by the name inside each entry (without regard to
+     * upper and lower case, so a name banned with {@code /ban} in other letters is found too). Entries that ran out do not count.
+     */
+    private UserBanListEntry findBan(String name) {
+        net.minecraft.server.players.UserBanList bans = server.getPlayerList().getBans();
+        for (NameAndId candidate : candidates(name)) {
+            UserBanListEntry entry = bans.get(candidate);
+            if (entry != null && running(entry)) {
+                return entry;
+            }
+        }
+        for (UserBanListEntry entry : bans.getEntries()) {
+            if (entry.getDisplayName().getString().equalsIgnoreCase(name) && running(entry)) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    /** The address a player used the last time they joined ("" when the server never saw the name). */
+    private static String lastAddress(String name) {
+        try {
+            dash.data.PlayerDataManager pdm = FabricDash.getPlayerDataManager();
+            dash.data.PlayerDataManager.PlayerInfo info = pdm == null ? null : pdm.getPlayerInfo(name);
+            if (info == null || info.uuid() == null) {
+                return "";
+            }
+            java.util.List<dash.data.PlayerDataManager.SessionInfo> recent = pdm.getPlayerSessions(info.uuid(), 1);
+            return recent.isEmpty() || recent.get(0).ipAddress() == null ? "" : recent.get(0).ipAddress().replaceFirst("^/", "").replaceFirst(":\\d+$", "");
+        } catch (RuntimeException ex) {
+            return "";
+        }
+    }
+
     @Override
     public Optional<Ban> ban(String name) {
         return ModOperations.onServer(server, () -> {
-            for (NameAndId candidate : candidates(name)) {
-                UserBanListEntry entry = server.getPlayerList().getBans().get(candidate);
-                if (entry == null) {
-                    continue;
+            UserBanListEntry entry = findBan(name);
+            if (entry != null) {
+                return Optional.of(toBan(entry, false));
+            }
+            String ip = lastAddress(name);
+            if (!ip.isEmpty()) {
+                net.minecraft.server.players.IpBanListEntry byIp = server.getPlayerList().getIpBans().get(ip);
+                if (byIp != null && (byIp.getExpires() == null || byIp.getExpires().getTime() == 0 || byIp.getExpires().getTime() >= System.currentTimeMillis())) {
+                    return Optional.of(toBan(byIp, true));
                 }
-                long expires = entry.getExpires() == null ? 0 : entry.getExpires().getTime();
-                if (expires != 0 && expires < System.currentTimeMillis()) {
-                    continue;
-                }
-                String reason = entry.getReason() == null ? "" : entry.getReason();
-                String source = entry.getSource() == null ? "" : entry.getSource();
-                return Optional.of(new Ban(reason, entry.getCreated() == null ? 0 : entry.getCreated().getTime(), source, expires));
             }
             return Optional.<Ban>empty();
         }, Optional.<Ban>empty());
@@ -140,13 +184,20 @@ final class ModCommunityPlatform implements CommunityPlatform {
         Boolean done = ModOperations.onServer(server, () -> {
             net.minecraft.server.players.UserBanList bans = server.getPlayerList().getBans();
             boolean removed = false;
-            for (NameAndId candidate : candidates(name)) {
-                if (bans.isBanned(candidate)) {
-                    bans.remove(candidate);
-                    removed = true;
-                }
+            for (UserBanListEntry entry = findBan(name); entry != null; entry = findBan(name)) {
+                bans.remove(entry);
+                removed = true;
             }
-            return removed;
+            if (removed) {
+                return true;
+            }
+            String ip = lastAddress(name);
+            net.minecraft.server.players.IpBanList ipBans = server.getPlayerList().getIpBans();
+            if (!ip.isEmpty() && ipBans.get(ip) != null) {
+                ipBans.remove(ip);
+                return ipBans.get(ip) == null;
+            }
+            return false;
         }, Boolean.FALSE);
         return done != null && done;
     }
@@ -178,7 +229,7 @@ final class ModCommunityPlatform implements CommunityPlatform {
         if (line == null || line.isBlank()) {
             return;
         }
-        net.minecraft.network.chat.Component text = ModOperations.text(line, 200);
+        net.minecraft.network.chat.Component text = ModOperations.text(line, 600);
         CompletableFuture.delayedExecutor(2, TimeUnit.SECONDS).execute(() -> server.execute(() -> {
             if (server.getPlayerList().getPlayers().contains(player)) {
                 player.sendSystemMessage(text);

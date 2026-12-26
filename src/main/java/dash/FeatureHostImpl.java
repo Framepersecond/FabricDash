@@ -3,8 +3,6 @@ package dash;
 import dash.data.IntelligenceManager;
 import dash.feature.FeatureHost;
 import dash.security.ConsoleCommandPolicy;
-import net.minecraft.ChatFormatting;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -31,7 +29,6 @@ import java.util.regex.Pattern;
  */
 public final class FeatureHostImpl implements FeatureHost {
     private static final Pattern MODULE_ID = Pattern.compile("[a-z][a-z0-9-]{1,31}");
-    private static final int INGAME_TEXT_LIMIT = 220;
 
     private final MinecraftServer server;
     private final FabricConfig config;
@@ -134,6 +131,11 @@ public final class FeatureHostImpl implements FeatureHost {
 
     @Override
     public void notifyStaff(String title, String message, Severity severity) {
+        notifyStaff(null, title, message, severity);
+    }
+
+    @Override
+    public void notifyStaff(String category, String title, String message, Severity severity) {
         Severity level = severity == null ? Severity.INFO : severity;
         String cleanTitle = clean(title, 240);
         String cleanMessage = clean(message, 1_800);
@@ -150,30 +152,10 @@ public final class FeatureHostImpl implements FeatureHost {
         } catch (RuntimeException ex) {
             warn("Feature notification could not be sent to Discord", ex);
         }
-        boolean ingame;
-        List<String> names;
-        synchronized (configLock) {
-            ingame = config.getBoolean("notifications.ingame.enabled", true);
-            names = config.getStringList("notifications.ingame.users");
-        }
-        if (!ingame) {
-            return;
-        }
-        String line = clean(cleanTitle + (cleanMessage.isBlank() ? "" : ": " + cleanMessage), INGAME_TEXT_LIMIT);
-        ChatFormatting tone = level == Severity.CRITICAL ? ChatFormatting.RED
-                : level == Severity.WARNING ? ChatFormatting.YELLOW : ChatFormatting.GREEN;
+        // The chat part follows one rule set for every staff line: the switches of the Notifications page, the panel
+        // permission of the category and the notification list (dash.cmd.StaffNotifier).
         try {
-            server.execute(() -> {
-                for (ServerPlayer online : server.getPlayerList().getPlayers()) {
-                    String name = online.getName().getString();
-                    boolean wanted = names.isEmpty() ? server.getPlayerList().isOp(online.nameAndId())
-                            : names.stream().anyMatch(candidate -> candidate.equalsIgnoreCase(name));
-                    if (wanted) {
-                        online.sendSystemMessage(Component.literal("[Dash] ").withStyle(ChatFormatting.AQUA)
-                                .append(Component.literal(line).withStyle(tone)));
-                    }
-                }
-            });
+            dash.cmd.StaffNotifier.live(category, cleanTitle, cleanMessage, level);
         } catch (RuntimeException ex) {
             warn("Feature notification could not be sent in game", ex);
         }

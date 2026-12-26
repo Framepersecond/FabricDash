@@ -12,6 +12,9 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public class PlayerDataManager {
 
@@ -19,15 +22,72 @@ public class PlayerDataManager {
     private final Path dataFolder;
     private Connection connection;
     private volatile boolean closing;
-    private final ConcurrentHashMap<UUID, Long> sessionStartTimes = new ConcurrentHashMap<>();
+    /** Per online player: {wall clock at join, System.nanoTime() at join}. Lengths use the monotonic part, so a changed system clock cannot distort them. */
+    private final ConcurrentHashMap<UUID, long[]> sessionStartTimes = new ConcurrentHashMap<>();
+    /** One thread for every write about sessions: joins, leaves and heartbeats happen in the order they were queued. */
+    private final java.util.concurrent.ScheduledExecutorService io = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "Dash-PlayerData");
+        t.setDaemon(true);
+        return t;
+    });
 
     public PlayerDataManager(Path dataFolder) {
         this.dataFolder = dataFolder;
         initDatabase();
 
+        long now = System.currentTimeMillis();
+        java.util.Set<String> online = new java.util.HashSet<>();
+        java.util.List<UUID> onlineIds = new ArrayList<>();
         if (FabricDash.getServer() != null) {
             for (ServerPlayer p : FabricDash.getServer().getPlayerList().getPlayers()) {
-                sessionStartTimes.put(p.getUUID(), System.currentTimeMillis());
+                online.add(p.getUUID().toString());
+                onlineIds.add(p.getUUID());
+            }
+        }
+        synchronized (this) {
+            try {
+                if (connection != null) {
+                    // sessions that a crash left open are closed at their last heartbeat; online players (a reload) keep theirs
+                    int closed = SessionRepair.closeOrphans(connection, online, now);
+                    if (closed > 0) {
+                        logger.info("Closed {} player session{} that a crash or kill had left open.", closed, closed == 1 ? "" : "s");
+                    }
+                    int raised = SessionRepair.reconcileTotals(connection, null);
+                    if (raised > 0) {
+                        logger.info("Corrected the play time total of {} player{} to match their sessions.", raised, raised == 1 ? "" : "s");
+                    }
+                    for (UUID id : onlineIds) {
+                        long join = SessionRepair.openJoin(connection, id.toString());
+                        long sinceJoin = join > 0 ? Math.max(0, now - join) : 0;
+                        sessionStartTimes.put(id, new long[] {join > 0 ? join : now, System.nanoTime() - sinceJoin * 1_000_000L});
+                    }
+                }
+            } catch (SQLException ex) {
+                logger.warn("Player sessions could not be checked: {}", ex.getMessage());
+            }
+        }
+        for (UUID id : onlineIds) {
+            sessionStartTimes.computeIfAbsent(id, k -> new long[] {now, System.nanoTime()});
+        }
+        try {
+            io.scheduleWithFixedDelay(this::beat, 60, 60, TimeUnit.SECONDS);
+        } catch (RuntimeException ignored) {
+            // no heartbeat: a crash then leaves sessions with length zero instead of an estimate
+        }
+    }
+
+    /** Once a minute: remember that the open sessions are still running (the end of a session that a crash cuts off). */
+    private void beat() {
+        List<String> online = new ArrayList<>();
+        for (UUID id : sessionStartTimes.keySet()) {
+            online.add(id.toString());
+        }
+        synchronized (this) {
+            try {
+                if (!closing && connection != null && !connection.isClosed()) {
+                    SessionRepair.heartbeat(connection, online, System.currentTimeMillis());
+                }
+            } catch (SQLException ignored) {
             }
         }
     }
@@ -72,12 +132,20 @@ public class PlayerDataManager {
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_sessions_uuid ON sessions(uuid)");
                 stmt.execute("CREATE INDEX IF NOT EXISTS idx_notes_uuid ON notes(uuid)");
             }
+            SessionRepair.migrate(connection);
         } catch (SQLException e) {
             logger.error("SQLite init failed: {}", e.getMessage());
         }
     }
 
     public void close() {
+        // drain what is queued (joins, leaves), then write the leaves of everyone still online inline
+        io.shutdown();
+        try {
+            io.awaitTermination(3, TimeUnit.SECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
         closing = true;
         if (FabricDash.getServer() != null) {
             for (ServerPlayer p : FabricDash.getServer().getPlayerList().getPlayers()) {
@@ -98,10 +166,14 @@ public class PlayerDataManager {
      */
     public void onPlayerJoin(UUID uuid, String name, String ip) {
         long now = System.currentTimeMillis();
-        sessionStartTimes.put(uuid, now);
+        sessionStartTimes.put(uuid, new long[] {now, System.nanoTime()});
 
-        CompletableFuture.runAsync(() -> {
+        Runnable joinWrite = () -> {
             try {
+                synchronized (this) {
+                    // an earlier session of this player that never ended (crash) is closed before the new one starts
+                    SessionRepair.closeOrphans(connection, java.util.Set.of(), uuid.toString(), now);
+                }
                 try (PreparedStatement stmt = connection.prepareStatement("""
                             INSERT INTO players (uuid, name, first_join, last_join, total_playtime)
                             VALUES (?, ?, ?, ?, 0)
@@ -125,7 +197,12 @@ public class PlayerDataManager {
                 }
             } catch (SQLException ignored) {
             }
-        });
+        };
+        try {
+            io.execute(joinWrite);
+        } catch (RuntimeException rejected) {
+            joinWrite.run();
+        }
     }
 
     /**
@@ -136,27 +213,18 @@ public class PlayerDataManager {
     }
 
     private void recordPlayerLeave(UUID uuid, String name) {
-        Long joinTime = sessionStartTimes.remove(uuid);
-        if (joinTime == null)
+        long[] start = sessionStartTimes.remove(uuid);
+        if (start == null)
             return;
 
-        long now = System.currentTimeMillis();
-        long sessionDuration = now - joinTime;
+        // the length comes from the monotonic clock: a changed system clock cannot make it negative or huge
+        long sessionDuration = Math.max(0, (System.nanoTime() - start[1]) / 1_000_000L);
 
         Runnable leaveWrite = () -> {
             try {
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "UPDATE sessions SET leave_time = ? WHERE id = (SELECT id FROM sessions WHERE uuid = ? AND leave_time IS NULL ORDER BY join_time DESC LIMIT 1)")) {
-                    stmt.setLong(1, now);
-                    stmt.setString(2, uuid.toString());
-                    stmt.executeUpdate();
-                }
-
-                try (PreparedStatement stmt = connection.prepareStatement(
-                        "UPDATE players SET total_playtime = total_playtime + ? WHERE uuid = ?")) {
-                    stmt.setLong(1, sessionDuration);
-                    stmt.setString(2, uuid.toString());
-                    stmt.executeUpdate();
+                synchronized (this) {
+                    SessionRepair.closeSession(connection, uuid.toString(), sessionDuration);
+                    SessionRepair.reconcileTotals(connection, uuid.toString());
                 }
             } catch (SQLException ignored) {
             }
@@ -167,9 +235,19 @@ public class PlayerDataManager {
             return;
         }
         try {
-            CompletableFuture.runAsync(leaveWrite);
+            io.execute(leaveWrite);
         } catch (RuntimeException ex) {
             leaveWrite.run();
+        }
+    }
+
+    /** Stored total plus the running session of an online player: the one play time every page, card, API and MCP shows. */
+    private long withLive(String uuid, long stored) {
+        try {
+            long[] start = sessionStartTimes.get(UUID.fromString(uuid));
+            return start == null ? stored : stored + Math.max(0, (System.nanoTime() - start[1]) / 1_000_000L);
+        } catch (IllegalArgumentException ex) {
+            return stored;
         }
     }
 
@@ -186,7 +264,7 @@ public class PlayerDataManager {
                             rs.getString("name"),
                             rs.getLong("first_join"),
                             rs.getLong("last_join"),
-                            rs.getLong("total_playtime"));
+                            withLive(rs.getString("uuid"), rs.getLong("total_playtime")));
                 }
             }
         } catch (SQLException ignored) {
@@ -287,7 +365,7 @@ public class PlayerDataManager {
                             rs.getString("name"),
                             rs.getLong("first_join"),
                             rs.getLong("last_join"),
-                            rs.getLong("total_playtime")));
+                            withLive(rs.getString("uuid"), rs.getLong("total_playtime"))));
                 }
             }
         } catch (SQLException ignored) {
@@ -311,7 +389,7 @@ public class PlayerDataManager {
                                 rs.getString("name"),
                                 rs.getLong("first_join"),
                                 rs.getLong("last_join"),
-                                rs.getLong("total_playtime")));
+                                withLive(rs.getString("uuid"), rs.getLong("total_playtime"))));
                     }
                 }
             }
