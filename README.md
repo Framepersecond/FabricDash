@@ -15,7 +15,7 @@ FabricDash brings the Dash control surface to Fabric: live server operation, pla
 - **Spigot and CraftBukkit**: every Dash module works there, not only on Paper
 - **Guided setup**: a "Set up" button leads you through a page step by step, as often as you like, and the [documentation](https://github.com/Framepersecond/Dash/tree/main/docs) explains the rest
 - **Players and entities**: slot and item editor, attributes, health and hunger, entity list with map and cleanup
-- **Your panel**: grouped navigation, themes, dashboard editor, all game rules and your own switches
+- **Your panel**: a navigation you can rearrange, themes, all game rules and your own switches
 - **All 14 languages** are translated
 
 ## New in 5.0
