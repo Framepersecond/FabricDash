@@ -210,6 +210,7 @@ final class ModUpdateBackend implements UpdateBackend {
         scheduler.schedule(() -> {
             WebActionLogger.log("RESTART", "Server restart initiated by the update manager (" + actor + ")",
                     actor == null || actor.isBlank() ? null : actor, null);
+            dash.restart.NeoDashRestart.request();
             server.halt(false);
         }, 10L, TimeUnit.SECONDS);
     }

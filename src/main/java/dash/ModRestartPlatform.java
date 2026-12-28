@@ -69,6 +69,7 @@ final class ModRestartPlatform implements RestartPlatform {
             scheduler.schedule(() -> {
                 WebActionLogger.log("RESTART", "Server restart initiated by the restart module (" + actor + ")",
                         actor == null || actor.isBlank() ? null : actor, null);
+                dash.restart.NeoDashRestart.request();
                 server.halt(false);
             }, 1L, TimeUnit.SECONDS);
             return true;

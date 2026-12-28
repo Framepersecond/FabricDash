@@ -259,6 +259,10 @@ public final class FeatureHostImpl implements FeatureHost {
         if (problem != null) {
             return new CommandResult(false, problem);
         }
+        if (ConsoleCommandPolicy.needsMainAdmin(text) && !isMainAdmin(actor)) {
+            audit("COMMAND_BLOCKED", "missing=main_admin command=" + ConsoleCommandPolicy.maskForLog(text), actor);
+            return new CommandResult(false, ConsoleCommandPolicy.MAIN_ADMIN_ONLY);
+        }
         String extra = ConsoleCommandPolicy.requiredExtraPermission(text);
         if (!hasPermission(actor, "dash.web.console.command") || (extra != null && !hasPermission(actor, extra))) {
             audit("COMMAND_BLOCKED", "missing=" + (extra == null ? "dash.web.console.command" : extra) + " command="
@@ -285,7 +289,7 @@ public final class FeatureHostImpl implements FeatureHost {
 
     @Override
     public void info(String message) {
-        FabricDash.LOGGER.info(message);
+        if (dash.consolelog.ConsoleLog.showsStatus()) FabricDash.LOGGER.info(message);
     }
 
     @Override

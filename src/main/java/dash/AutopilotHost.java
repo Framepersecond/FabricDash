@@ -233,6 +233,7 @@ public final class AutopilotHost {
                     Component.literal("[Dash] Autopilot: server is restarting...").withStyle(ChatFormatting.YELLOW), false));
             scheduler.schedule(() -> {
                 WebActionLogger.log("RESTART", "Server restart initiated by the Autopilot (" + actor + ")", actor, null);
+                dash.restart.NeoDashRestart.request();
                 server.halt(false);
             }, 5L, TimeUnit.SECONDS);
             return ActionOutcome.ok("Restart scheduled in 5 seconds.");

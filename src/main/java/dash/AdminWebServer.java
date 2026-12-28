@@ -908,7 +908,7 @@ public class AdminWebServer {
             return true;
         }
         if (linked.accepted()) {
-            persistNeoDashReturnUrlsFromQuery(rawQuery);
+            persistNeoDashReturnUrlsFromQuery(rawQuery, normalizedUser, timestampRaw, bridgeSecret, true);
             redirect(t, "/".equals(linked.landing()) ? withoutAuthParams(path, rawQuery) : linked.landing());
             return true;
         }
@@ -925,7 +925,7 @@ public class AdminWebServer {
             return true;
         }
 
-        persistNeoDashReturnUrlsFromQuery(rawQuery);
+        persistNeoDashReturnUrlsFromQuery(rawQuery, normalizedUser, timestampRaw, bridgeSecret, false);
         setSession(t, sessionUser, bridgeSecret, null);
         redirect(t, withoutAuthParams(path, rawQuery));
         return true;
@@ -1015,7 +1015,8 @@ public class AdminWebServer {
             String[] pair = part.split("=", 2);
             String key = pair.length > 0 ? pair[0] : "";
             if ("user".equals(key) || "timestamp".equals(key) || "signature".equals(key) || "token".equals(key)
-                    || "master_url".equals(key) || "restart_url".equals(key)) {
+                    || "master_url".equals(key) || "restart_url".equals(key)
+                    || "role".equals(key) || "grant".equals(key) || "ret".equals(key)) {
                 continue;
             }
             if (!out.isEmpty()) {
@@ -1026,9 +1027,13 @@ public class AdminWebServer {
         return out.toString();
     }
 
-    private void persistNeoDashReturnUrlsFromQuery(String rawQuery) {
+    private void persistNeoDashReturnUrlsFromQuery(String rawQuery, String user, String timestamp, String secret, boolean mainAdmin) {
         String masterUrl = getQueryParam(rawQuery, "master_url");
         String restartUrl = getQueryParam(rawQuery, "restart_url");
+        if (!mainAdmin && !dash.security.SsoSignature.mayStoreUrls(user, timestamp, masterUrl, restartUrl, getQueryParam(rawQuery, "ret"),
+                secret, FabricDash.getConfig().getString("bridge.master_url", ""))) {
+            return;
+        }
         FabricConfig config = FabricDash.getConfig();
         boolean changed = false;
         if (isSafePanelUrl(masterUrl)) {
@@ -1042,6 +1047,16 @@ public class AdminWebServer {
         if (changed) {
             config.save();
         }
+    }
+
+    /** Switching a stored command on runs it as the server console, so it needs the same rights as typing it. */
+    private boolean mayRunTask(dash.data.ScheduledTaskManager.ScheduledTask task, String user) {
+        if (!dash.data.ScheduledTaskManager.TYPE_COMMAND.equalsIgnoreCase(task.taskType())) {
+            return true;
+        }
+        String extra = dash.security.ConsoleCommandPolicy.requiredExtraPermission(task.payload());
+        return userHasWebPermission(user, "dash.web.console.command") && (extra == null || userHasWebPermission(user, extra))
+                && (!dash.security.ConsoleCommandPolicy.needsMainAdmin(task.payload()) || auth.isMainAdmin(user));
     }
 
     private boolean isSafePanelUrl(String value) {
@@ -1626,7 +1641,7 @@ public class AdminWebServer {
                     if (!ensurePermission(t, "dash.web.pluginsettings.read", false))
                         return;
                     String msg = getQueryParam(query, "msg");
-                    html = PluginSettingsPage.render(msg);
+                    html = PluginSettingsPage.render(msg, auth.isMainAdmin(getSessionUser(t)));
                 } else if (path.equals("/scheduled-tasks")) {
                     if (!ensurePermission(t, "dash.web.tasks.read", false))
                         return;
@@ -1685,6 +1700,8 @@ public class AdminWebServer {
                         html = PlayersPage.render(query, auth);
                     }
                 } else {
+                    if (!ensurePermission(t, "dash.web.stats.read", false))
+                        return;
                     html = DashboardPage.render();
                 }
             } finally {
@@ -2593,7 +2610,10 @@ public class AdminWebServer {
 
             WebActionLogger.log("UPDATE_RESTART", "server stop scheduled to apply the staged update", getSessionUser(t),
                     getClientIp(t));
-            FabricDash.getInstance().getScheduler().schedule(() -> server.halt(false), 2, TimeUnit.SECONDS);
+            FabricDash.getInstance().getScheduler().schedule(() -> {
+                dash.restart.NeoDashRestart.request();
+                server.halt(false);
+            }, 2, TimeUnit.SECONDS);
             sendResponseWithStatus(t, 200, "{\"success\":true,\"message\":\"Server stop scheduled — update will be applied automatically.\"}");
         }
     }
@@ -3555,6 +3575,10 @@ public class AdminWebServer {
                         // A command task runs as the server console later, so it needs the same rights the console does.
                         if (dash.data.ScheduledTaskManager.TYPE_COMMAND.equalsIgnoreCase(taskType.trim())) {
                             String extra = dash.security.ConsoleCommandPolicy.requiredExtraPermission(taskPayload);
+                            if (dash.security.ConsoleCommandPolicy.needsMainAdmin(taskPayload) && !auth.isMainAdmin(sessionUser)) {
+                                redirect(t, "/scheduled-tasks?msg=" + encodeForQuery("Error: " + dash.security.ConsoleCommandPolicy.MAIN_ADMIN_ONLY));
+                                return;
+                            }
                             if (!userHasWebPermission(sessionUser, "dash.web.console.command")
                                     || (extra != null && !userHasWebPermission(sessionUser, extra))) {
                                 WebActionLogger.log("TASK_ADD_BLOCKED", "type=command command="
@@ -3589,7 +3613,12 @@ public class AdminWebServer {
                                 return;
                             }
                             String wanted = params.getOrDefault("enabled", "").trim();
-                            stm.setEnabled(id, wanted.isEmpty() ? !task.enabled() : ("true".equalsIgnoreCase(wanted) || "on".equalsIgnoreCase(wanted) || "1".equals(wanted)));
+                            boolean on = wanted.isEmpty() ? !task.enabled() : ("true".equalsIgnoreCase(wanted) || "on".equalsIgnoreCase(wanted) || "1".equals(wanted));
+                            if (on && !mayRunTask(task, sessionUser)) {
+                                redirect(t, "/scheduled-tasks?msg=" + encodeForQuery("Error: Command tasks need the console command right."));
+                                return;
+                            }
+                            stm.setEnabled(id, on);
                         } catch (NumberFormatException ignored) {}
                         WebActionLogger.log("TASK_TOGGLE", "user=" + sessionUser + " task=" + taskId + " ip=" + getClientIp(t));
                     }
@@ -3988,6 +4017,12 @@ public class AdminWebServer {
                     redirect(t, withActionMessage(resolveServerActionRedirect(action, params), commandProblem));
                     return;
                 }
+                if (dash.security.ConsoleCommandPolicy.needsMainAdmin(commandText) && !auth.isMainAdmin(sessionUser)) {
+                    WebActionLogger.log("COMMAND_BLOCKED", "missing=main_admin command="
+                            + dash.security.ConsoleCommandPolicy.maskForLog(commandText), sessionUser, clientIp);
+                    redirect(t, withActionMessage(resolveServerActionRedirect(action, params), dash.security.ConsoleCommandPolicy.MAIN_ADMIN_ONLY));
+                    return;
+                }
                 // The console runs as the server console: commands that stop the server, change ops/permissions,
                 // ban or edit the whitelist need the matching right on top of "send commands".
                 String extraPermission = dash.security.ConsoleCommandPolicy.requiredExtraPermission(commandText);
@@ -4093,7 +4128,10 @@ public class AdminWebServer {
                         WebActionLogger.log("RESTART", "user=" + sessionUser + " ip=" + getClientIp(t));
                         server.getPlayerList().broadcastSystemMessage(
                                 Component.literal("[Dash] Server is restarting...").withStyle(ChatFormatting.YELLOW), false);
-                        FabricDash.getInstance().getScheduler().schedule(() -> server.halt(false), 2, TimeUnit.SECONDS);
+                        FabricDash.getInstance().getScheduler().schedule(() -> {
+                            dash.restart.NeoDashRestart.request();
+                            server.halt(false);
+                        }, 2, TimeUnit.SECONDS);
                     }
 
                     case "stop" -> {
@@ -4677,6 +4715,14 @@ public class AdminWebServer {
             String bridgeSecret = params.get("bridge_secret");
             String bridgeMasterUrl = params.get("bridge_master_url");
             String normalizedBridgeSecret = bridgeSecret == null ? "" : bridgeSecret.trim();
+            if (!auth.isMainAdmin(getSessionUser(t))) {
+                // Whoever knows the secret can sign in as anybody NeoDash may vouch for: nobody else changes this connection.
+                String keptUrl = config.getString("bridge.master_url", "");
+                if (!normalizedBridgeSecret.isBlank() || (bridgeMasterUrl != null && !bridgeMasterUrl.trim().equals(keptUrl.trim()))) {
+                    return "Error: Only the main admin can change the NeoDash connection";
+                }
+                bridgeFieldsPresent = false;
+            }
             if (!normalizedBridgeSecret.isBlank()
                     && (normalizedBridgeSecret.length() < 32 || "your-super-secret-key".equals(normalizedBridgeSecret)
                     || dash.security.InputRules.hasControlChars(normalizedBridgeSecret))) {
@@ -4873,6 +4919,9 @@ public class AdminWebServer {
         SessionInfo session = resolveSession(t);
         if (session == null) {
             return false;
+        }
+        if (dash.restart.NeoDashRestart.managed()) {
+            return false; // NeoDash brings the server back by itself, no detour over its confirmation page
         }
         String restartUrl = FabricDash.getConfig().getString("bridge.restart_url", "").trim();
         String lower = restartUrl.toLowerCase(Locale.ROOT);

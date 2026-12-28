@@ -269,7 +269,10 @@ public class DashCommand {
         if ("confirm-restart".equalsIgnoreCase(action)) {
             WebActionLogger.log("INGAME_UI_RESTART", "linkedMainAdmin=" + player.getName().getString());
             source.sendSuccess(() -> Component.literal("[Dash] Restarting in two seconds.").withStyle(ChatFormatting.YELLOW), true);
-            FabricDash.getInstance().getScheduler().schedule(() -> FabricDash.getServer().halt(false), 2,
+            FabricDash.getInstance().getScheduler().schedule(() -> {
+                dash.restart.NeoDashRestart.request();
+                FabricDash.getServer().halt(false);
+            }, 2,
                     java.util.concurrent.TimeUnit.SECONDS);
             return 1;
         }
