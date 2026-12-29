@@ -185,6 +185,10 @@ if (dashTargetName.startsWith('1.21') && dashTargetName != '1.21.11') {
                             .replace('BuiltInRegistries.ITEM.get(id).map(ref -> ref.value()).orElse(Items.AIR)', 'BuiltInRegistries.ITEM.get(id)')
                 }
             }
+            filesMatching('dash/mixin/ModuleHurtMixin.java') {
+                filter { String line -> line.replace('"hurtServer"', '"hurt"') }
+            }
+
             filesMatching('dash/ModModulePlatform.java') {
                 filter { String line -> line.replace('Set.of(), yaw, pitch, true)', 'Set.of(), yaw, pitch)') }
             }

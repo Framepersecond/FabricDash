@@ -10,8 +10,11 @@ import dash.modules.ModuleText;
 import dash.modules.ModuleWords;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
@@ -27,6 +30,7 @@ import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundResetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
 import net.minecraft.network.protocol.game.ClientboundSetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
@@ -37,17 +41,24 @@ import net.minecraft.network.protocol.game.ClientboundTabListPacket;
 import net.minecraft.network.protocol.status.ServerStatus;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerBossEvent;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.Stats;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.BossEvent;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LightningBolt;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -67,6 +78,9 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.DisplaySlot;
 import net.minecraft.world.scores.Objective;
@@ -118,6 +132,9 @@ public final class ModModulePlatform implements ModulePlatform {
     private final Runnable tick;
     private Listener engine;
     private int ticks;
+    /** The sky changes slowly; until then the weather a module has just made counts. */
+    private String sky;
+    private long skyUntil;
 
     private List<ModulePlatform.Command> wanted = List.of();
     private Object commandsOf;
@@ -137,6 +154,10 @@ public final class ModModulePlatform implements ModulePlatform {
     private final Set<UUID> left = new HashSet<>();
     /** Work for the end of the tick: only then may chunks be loaded, in the middle of the game's own work that stops the server. */
     private final Queue<Task> later = new ConcurrentLinkedQueue<>();
+    /** "module/player" → bar at the top */
+    private final Map<String, ServerBossEvent> bars = new HashMap<>();
+    private final Map<UUID, Hit> hits = new HashMap<>();
+    private final Map<UUID, Integer> clicked = new HashMap<>();
     private Component joinMessage;
     private String deathMessage;
     private boolean pass;
@@ -149,6 +170,10 @@ public final class ModModulePlatform implements ModulePlatform {
         private long since;
         private boolean sneaking;
         private boolean sleeping;
+    }
+
+    /** The last damage of a player: the game asks again every tick while something keeps burning or biting. */
+    private record Hit(int tick, float amount, String cause, boolean stopped) {
     }
 
     private record Board(Objective objective, List<String> lines, String[] title) {
@@ -202,6 +227,9 @@ public final class ModModulePlatform implements ModulePlatform {
             Entity killer = player.getKillCredit();
             Map<String, Object> v = values("place", place(player), "text", ModuleText.plain(player.getCombatTracker().getDeathMessage().getString()),
                     "killer", killer instanceof ServerPlayer k && k != player ? k.getScoreboardName() : null);
+            if (killer instanceof ServerPlayer k && k != player) {
+                p.tell("kill", k, about(player));
+            }
             p.engine.event("death", player.getUUID(), v);
             p.deathMessage = v.get("message") instanceof String text ? text : null;
         });
@@ -278,6 +306,119 @@ public final class ModModulePlatform implements ModulePlatform {
         }
     }
 
+    // ------------------------------------------------------------------ what players do; true: a module stopped it
+
+    private interface Question {
+        boolean ask(ModModulePlatform platform);
+    }
+
+    private static boolean asked(String type, Object who, Question question) {
+        ModModulePlatform p = active;
+        if (p == null || !(who instanceof ServerPlayer) || !p.engine.listens(type)) {
+            return false;
+        }
+        try {
+            return question.ask(p);
+        } catch (RuntimeException ex) {
+            FabricDash.LOGGER.warn("[Modules] An event was not passed to the modules", ex);
+            return false;
+        }
+    }
+
+    private boolean tell(String type, Object player, Object... pairs) {
+        if (!(player instanceof ServerPlayer p) || !engine.listens(type)) {
+            return false;
+        }
+        Map<String, Object> v = values(pairs);
+        engine.event(type, p.getUUID(), v);
+        return Boolean.TRUE.equals(v.get("cancelled"));
+    }
+
+    private static Object[] about(Entity e) {
+        Component own = e.getCustomName();
+        return new Object[]{"type", bare(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType())), "name", e instanceof ServerPlayer p ? p.getScoreboardName() : own == null ? "" : ModuleText.plain(own.getString()),
+                "player", e instanceof ServerPlayer p ? p.getUUID() : null, "place", place(e.level(), e.getX(), e.getY(), e.getZ())};
+    }
+
+    /** The game already took the item from the picture the player sees. */
+    private static void again(Player player, boolean stopped) {
+        if (stopped) {
+            player.containerMenu.sendAllDataToRemote();
+        }
+    }
+
+    public static boolean breaks(ServerPlayer player, BlockPos at) {
+        return asked("break", player, p -> p.tell("break", player, "block", bare(player.level().getBlockState(at)), "place", place(player.level(), at), "item", bare(player.getMainHandItem())));
+    }
+
+    public static boolean places(Player player, BlockPos at, BlockState state) {
+        return asked("place", player, p -> {
+            boolean stopped = p.tell("place", player, "block", bare(state), "place", place(player.level(), at));
+            again(player, stopped);
+            return stopped;
+        });
+    }
+
+    /** {@code at} null: the click went into the air. */
+    public static boolean clicks(ServerPlayer player, BlockPos at, ItemStack item) {
+        return asked("click", player, p -> {
+            Integer last = p.clicked.get(player.getUUID());
+            if (at != null) {
+                p.clicked.put(player.getUUID(), p.ticks);
+            } else if (last != null && Math.abs(p.ticks - last) <= 1) {
+                return false; // the second half of a click on a block
+            }
+            boolean stopped = p.tell("click", player, "block", at == null ? "" : bare(player.level().getBlockState(at)), "place", at == null ? place(player) : place(player.level(), at), "item", bare(item));
+            again(player, stopped);
+            return stopped;
+        });
+    }
+
+    public static boolean talks(Player player, Entity entity) {
+        return asked("talk", player, p -> p.tell("talk", player, about(entity)));
+    }
+
+    public static boolean attacks(Player player, Entity entity) {
+        return asked("attack", player, p -> p.tell("attack", player, about(entity)));
+    }
+
+    public static boolean hurts(ServerPlayer player, DamageSource source, float amount) {
+        return asked("hurt", player, p -> {
+            String cause = source.getMsgId();
+            if (amount <= 0 || player.getAbilities().invulnerable || player.isDeadOrDying()) {
+                return false;
+            }
+            Hit last = p.hits.get(player.getUUID());
+            if (last != null && p.ticks - last.tick() < 10 && p.ticks >= last.tick() && (last.stopped() ? last.cause().equals(cause) : amount <= last.amount())) {
+                return last.stopped();
+            }
+            Entity by = source.getEntity();
+            boolean stopped = p.tell("hurt", player, "amount", Math.round(amount * 10) / 10.0, "cause", cause.toLowerCase(Locale.ROOT), "type", by == null ? "" : bare(BuiltInRegistries.ENTITY_TYPE.getKey(by.getType())),
+                    "player", by instanceof ServerPlayer a ? a.getUUID() : null);
+            p.hits.put(player.getUUID(), new Hit(p.ticks, amount, cause, stopped));
+            return stopped;
+        });
+    }
+
+    public static void killed(Player player, LivingEntity victim) {
+        asked("kill", player, p -> !(victim instanceof ServerPlayer) && p.tell("kill", player, about(victim)));
+    }
+
+    /** eat, craft, pickup, drop and fish */
+    public static void item(String type, Entity player, ItemStack item, int amount) {
+        if (!item.isEmpty()) {
+            asked(type, player, p -> p.tell(type, player, "item", bare(item), "amount", (double) amount));
+        }
+    }
+
+    public static void advanced(ServerPlayer player, String id, String title) {
+        asked("advancement", player, p -> p.tell("advancement", player, "id", id.replaceFirst("^minecraft:", ""), "title", ModuleText.plain(title.replaceFirst("^\\[(.*)]$", "$1"))));
+    }
+
+    public static boolean types(ServerPlayer player, String command) {
+        return asked("typed", player, p -> p.tell("typed", player, ModuleWords.typed(command)));
+    }
+
     private interface Task {
         void run(ModModulePlatform platform);
     }
@@ -311,7 +452,7 @@ public final class ModModulePlatform implements ModulePlatform {
             vanish(id, null);
         }
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            for (String effect : List.of("god", "freeze", "fly", "speed", "sidebar", "tablist", "tabname")) {
+            for (String effect : List.of("god", "freeze", "fly", "speed", "sidebar", "tablist", "tabname", "bossbar")) {
                 effect(p.getUUID(), effect, Map.of("reset", ""));
             }
         }
@@ -543,6 +684,38 @@ public final class ModModulePlatform implements ModulePlatform {
         return out;
     }
 
+    private static Map<String, Object> place(Level level, double x, double y, double z) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("world", world(level));
+        out.put("x", Math.round(x * 100) / 100.0);
+        out.put("y", Math.round(y * 100) / 100.0);
+        out.put("z", Math.round(z * 100) / 100.0);
+        out.put("yaw", 0.0);
+        out.put("pitch", 0.0);
+        return out;
+    }
+
+    private static Map<String, Object> place(Level level, BlockPos at) {
+        return place(level, at.getX(), at.getY(), at.getZ());
+    }
+
+    /** A name of the game without "minecraft:". */
+    private static String bare(Object id) {
+        return String.valueOf(id).replaceFirst("^minecraft:", "");
+    }
+
+    private static String bare(BlockState state) {
+        return bare(BuiltInRegistries.BLOCK.getKey(state.getBlock()));
+    }
+
+    private static String bare(ItemStack item) {
+        return item.isEmpty() ? "" : bare(BuiltInRegistries.ITEM.getKey(item.getItem()));
+    }
+
+    private static BlockPos looksAt(ServerPlayer p, double far) {
+        return p.pick(far, 1, false) instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : null;
+    }
+
     private static String language(ServerPlayer p) {
         return p.clientInformation().language();
     }
@@ -575,6 +748,36 @@ public final class ModModulePlatform implements ModulePlatform {
             case "frozen" -> FreezeManager.isFrozen(player);
             case "god" -> has("god", player);
             case "idle" -> (double) (seen.containsKey(player) ? (System.currentTimeMillis() - seen.get(player).since) / 1000 : 0);
+            case "biome" -> biome((ServerLevel) p.level(), p.blockPosition());
+            case "item" -> bare(p.getMainHandItem());
+            case "itemname" -> p.getMainHandItem().isEmpty() ? "" : ModuleText.plain(p.getMainHandItem().getHoverName().getString());
+            case "itemamount" -> (double) p.getMainHandItem().getCount();
+            case "offhand" -> bare(p.getOffhandItem());
+            case "below" -> bare(p.level().getBlockState(p.getY() % 1 == 0 ? p.blockPosition().below() : p.blockPosition()));
+            case "target" -> {
+                BlockPos at = looksAt(p, 6);
+                yield at == null ? "" : bare(p.level().getBlockState(at));
+            }
+            case "targetplace" -> {
+                BlockPos at = looksAt(p, 64);
+                yield at == null ? null : place(p.level(), at);
+            }
+            case "sprinting" -> p.isSprinting();
+            case "swimming" -> p.isSwimming();
+            case "gliding" -> p.isFallFlying();
+            case "burning" -> p.getRemainingFireTicks() > 0;
+            case "wet" -> p.isInWater();
+            case "ground" -> p.onGround();
+            case "riding" -> p.isPassenger();
+            case "exp" -> (double) Math.round(p.experienceProgress * 100);
+            case "freeslots" -> {
+                int free = 0;
+                for (int i = 0; i < 36; i++) {
+                    free += p.getInventory().getItem(i).isEmpty() ? 1 : 0;
+                }
+                yield (double) free;
+            }
+            case "mobkills" -> (double) p.getStats().getValue(Stats.CUSTOM.get(Stats.MOB_KILLS));
             case "language" -> language(p);
             case "playtime" -> p.getStats().getValue(Stats.CUSTOM.get(Stats.PLAY_TIME)) / 20.0;
             case "kills" -> (double) p.getStats().getValue(Stats.CUSTOM.get(Stats.PLAYER_KILLS));
@@ -597,6 +800,7 @@ public final class ModModulePlatform implements ModulePlatform {
             }
             case "time" -> String.format(Locale.ROOT, "%02d:%02d", (time / 1000 + 6) % 24, time % 1000 * 60 / 1000);
             case "night" -> time >= 12542 && time <= 23459;
+            case "weather" -> System.nanoTime() < skyUntil ? sky : server.overworld().isThundering() ? "thunder" : server.overworld().isRaining() ? "rain" : "clear";
             default -> null;
         };
     }
@@ -701,6 +905,10 @@ public final class ModModulePlatform implements ModulePlatform {
             // the game wakes everybody up as soon as it is day
             silent("time set day");
             silent("weather clear");
+            return;
+        }
+        if (id == null) {
+            world(effect, v);
             return;
         }
         ServerPlayer p = player(id);
@@ -814,6 +1022,45 @@ public final class ModModulePlatform implements ModulePlatform {
                 p.connection.send(new ClientboundSetTitleTextPacket(component(String.valueOf(v.get("title")))));
             }
             case "actionbar" -> p.connection.send(new ClientboundSetActionBarTextPacket(component(String.valueOf(v.get("text")))));
+            case "xp" -> p.giveExperiencePoints((int) number(v, "value", 0, -1_000_000, 1_000_000));
+            case "levels" -> p.setExperienceLevels((int) number(v, "value", 0, 0, 100_000));
+            case "health" -> {
+                if (!p.isDeadOrDying()) {
+                    double health = number(v, "value", 20, 0, p.getMaxHealth());
+                    if (health > 0) {
+                        p.setHealth((float) health);
+                    } else {
+                        silent(at(p), "kill " + id);
+                    }
+                }
+            }
+            case "food" -> p.getFoodData().setFoodLevel((int) number(v, "value", 20, 0, 20));
+            case "hurt" -> {
+                double amount = number(v, "value", 0, 0, 10_000);
+                if (amount > 0) {
+                    silent(at(p), "damage " + id + " " + String.format(Locale.ROOT, "%.2f", amount));
+                }
+            }
+            case "burn" -> p.setRemainingFireTicks((int) (number(v, "value", 0, 0, 3600) * 20));
+            case "push" -> {
+                double forward = number(v, "forward", 0, -10, 10);
+                double yaw = Math.toRadians(p.getYRot());
+                p.setDeltaMovement(-Math.sin(yaw) * forward, number(v, "value", 0, -10, 10), Math.cos(yaw) * forward);
+                p.connection.send(new ClientboundSetEntityMotionPacket(p));
+                p.resetFallDistance();
+            }
+            case "clearitems" -> {
+                if (on) {
+                    p.getInventory().clearContent();
+                }
+            }
+            case "respawnpoint" -> {
+                Spot to = spot(v.get("value"));
+                silent(server.createCommandSourceStack().withLevel(to.level()), "spawnpoint " + id + " " + to.pos().getX() + " " + to.pos().getY() + " " + to.pos().getZ());
+            }
+            case "equip" -> equip(p, v);
+            case "particle" -> particle(p, v);
+            case "bossbar" -> bar(p, v);
             case "sidebar" -> sidebar(p, v);
             case "tablist" -> {
                 if (reset && !has("tablist", id)) {
@@ -835,7 +1082,262 @@ public final class ModModulePlatform implements ModulePlatform {
     }
 
     private void silent(String command) {
-        server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), command);
+        silent(server.createCommandSourceStack(), command);
+    }
+
+    private void silent(CommandSourceStack source, String command) {
+        server.getCommands().performPrefixedCommand(source.withSuppressedOutput(), command);
+    }
+
+    private CommandSourceStack at(ServerPlayer p) {
+        return server.createCommandSourceStack().withLevel((ServerLevel) p.level()).withPosition(p.position());
+    }
+
+    // ------------------------------------------------------------------ the world
+
+    private record Spot(ServerLevel level, Vec3 at) {
+        BlockPos pos() {
+            return BlockPos.containing(at);
+        }
+
+        String text() {
+            return String.format(Locale.ROOT, "%.2f %.2f %.2f", at.x, at.y, at.z);
+        }
+    }
+
+    private Spot spot(Object value) {
+        if (!(value instanceof Map<?, ?> m) || m.get("world") == null) {
+            throw new Problem("this is not a place");
+        }
+        ServerLevel level = level(String.valueOf(m.get("world")));
+        if (level == null) {
+            throw new Problem("the world '" + m.get("world") + "' is not loaded");
+        }
+        Vec3 at = new Vec3(ModuleExpr.number(m.get("x")), ModuleExpr.number(m.get("y")), ModuleExpr.number(m.get("z")));
+        if (Math.abs(at.x) > 29_999_984 || Math.abs(at.z) > 29_999_984) {
+            throw new Problem("this place is outside the world");
+        }
+        return new Spot(level, at);
+    }
+
+    private static String biome(ServerLevel level, BlockPos at) {
+        return bare(level.getBiome(at).getRegisteredName());
+    }
+
+    @Override
+    public Object look(String what, Map<String, Object> place, double radius, String type) {
+        Spot s = spot(place);
+        BlockPos at = s.pos();
+        if (!s.level().hasChunk(at.getX() >> 4, at.getZ() >> 4)) {
+            return null;
+        }
+        return switch (what) {
+            case "block" -> bare(s.level().getBlockState(at));
+            case "biome" -> biome(s.level(), at);
+            case "surface" -> {
+                Map<String, Object> out = new LinkedHashMap<>(place);
+                out.put("y", (double) s.level().getHeight(Heightmap.Types.MOTION_BLOCKING, at.getX(), at.getZ()));
+                yield out;
+            }
+            case "mobs" -> (double) s.level().getEntitiesOfClass(Entity.class, new AABB(at).inflate(radius), e -> !(e instanceof Player) && e.position().distanceToSqr(s.at()) <= radius * radius
+                    && (type.isEmpty() ? e instanceof LivingEntity : bare(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType())).equals(type))).size();
+            default -> null;
+        };
+    }
+
+    @Override
+    public int count(UUID player, String item) {
+        ServerPlayer p = player(player);
+        int sum = 0;
+        if (p != null) {
+            String wanted = item.trim().toLowerCase(Locale.ROOT).replaceFirst("^minecraft:", "");
+            for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
+                ItemStack one = p.getInventory().getItem(i);
+                sum += bare(one).equals(wanted) ? one.getCount() : 0;
+            }
+        }
+        return sum;
+    }
+
+    private BlockState blockState(Object value) {
+        String name = ModuleText.plain(value).toLowerCase(Locale.ROOT).trim();
+        BlockState state;
+        try {
+            state = BlockStateParser.parseForBlock(server.registryAccess().lookupOrThrow(Registries.BLOCK), name, false).blockState();
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException ex) {
+            throw new Problem("the block '" + name + "' does not exist");
+        }
+        if (bare(state).matches(".*command_block|structure_block|jigsaw|test_block|test_instance_block")) {
+            throw new Problem("the block '" + name + "' is not allowed in modules");
+        }
+        return state;
+    }
+
+    private static void inHeight(Spot s) {
+        if (s.level().isOutsideBuildHeight(s.pos())) {
+            throw new Problem("this place is above or below the world");
+        }
+    }
+
+    /** The full name of something the game knows, or null. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private <T> Holder<T> known(net.minecraft.resources.ResourceKey<? extends net.minecraft.core.Registry<T>> registry, String name) {
+        Identifier id = Identifier.tryParse(name);
+        for (Holder<T> one : (List<Holder<T>>) (List) server.registryAccess().lookupOrThrow(registry).listElements().toList()) {
+            if (id != null && one.is(id)) {
+                return one;
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void world(String effect, Map<String, Object> v) {
+        String name = v.get("world") == null ? "" : ModuleExpr.text(v.get("world"));
+        ServerLevel world = name.isEmpty() ? server.overworld() : level(name);
+        if (world == null) {
+            throw new Problem("the world '" + name + "' is not loaded");
+        }
+        switch (effect) {
+            case "block" -> {
+                Spot s = spot(v.get("at"));
+                inHeight(s);
+                s.level().setBlock(s.pos(), blockState(v.get("value")), 3);
+            }
+            case "fill" -> {
+                BlockState state = blockState(v.get("value"));
+                Spot a = spot(v.get("from"));
+                Spot b = spot(v.get("to"));
+                inHeight(a);
+                inHeight(b);
+                for (BlockPos at : BlockPos.betweenClosed(a.pos(), b.pos())) {
+                    a.level().setBlock(at, state, 2 | 16);
+                }
+            }
+            case "summon" -> {
+                String type = ModuleText.plain(v.get("value")).toLowerCase(Locale.ROOT).trim();
+                Spot s = spot(v.get("at"));
+                if (known(Registries.ENTITY_TYPE, type) == null || type.contains("command_block") || bare(type).equals("player")) {
+                    throw new Problem("'" + type + "' cannot be summoned");
+                }
+                s.level().getChunk(s.pos().getX() >> 4, s.pos().getZ() >> 4);
+                for (int i = (int) number(v, "count", 1, 1, 50); i > 0; i--) {
+                    silent(server.createCommandSourceStack().withLevel(s.level()), "summon " + type + " " + s.text());
+                }
+                String called = v.get("name") == null ? "" : String.valueOf(v.get("name"));
+                if (!called.isEmpty()) {
+                    for (Entity made : s.level().getEntitiesOfClass(Entity.class, new AABB(s.pos()).inflate(1.5), e -> e.tickCount == 0 && !(e instanceof Player) && e.getCustomName() == null)) {
+                        made.setCustomName(component(called));
+                        made.setCustomNameVisible(true);
+                    }
+                }
+            }
+            case "drop" -> {
+                Spot s = spot(v.get("at"));
+                items(v.get("value")).forEach(item -> s.level().addFreshEntity(new ItemEntity(s.level(), s.at().x, s.at().y, s.at().z, item)));
+            }
+            case "explode" -> {
+                Spot s = spot(v.get("at"));
+                s.level().explode(null, s.at().x, s.at().y, s.at().z, (float) number(v, "value", 2, 0, 10),
+                        ModuleExpr.truthy(v.get("breaks")) ? Level.ExplosionInteraction.TNT : Level.ExplosionInteraction.NONE);
+            }
+            case "lightning" -> {
+                Spot s = spot(v.get("value"));
+                LightningBolt bolt = new LightningBolt((EntityType<? extends LightningBolt>) known(Registries.ENTITY_TYPE, "lightning_bolt").value(), s.level());
+                bolt.setPos(s.at().x, s.at().y, s.at().z);
+                bolt.setVisualOnly(!ModuleExpr.truthy(v.get("harm")));
+                s.level().addFreshEntity(bolt);
+            }
+            case "weather" -> {
+                String to = String.valueOf(v.get("value"));
+                if (!List.of("clear", "rain", "thunder").contains(to)) {
+                    throw new Problem("the weather is clear, rain or thunder");
+                }
+                silent(server.createCommandSourceStack().withLevel(world), "weather " + to + " 600s");
+                if (world == server.overworld()) {
+                    sky = to;
+                    skyUntil = System.nanoTime() + 5_000_000_000L;
+                }
+            }
+            case "clock" -> silent(server.createCommandSourceStack().withLevel(world), "time set " + ModuleWords.ticks(String.valueOf(v.get("value"))));
+            default -> throw new Problem("'" + effect + "' does not work on this server");
+        }
+    }
+
+    private void equip(ServerPlayer p, Map<String, Object> v) {
+        List<ItemStack> items = items(v.get("value"));
+        String slot = v.get("slot") == null ? "hand" : ModuleExpr.text(v.get("slot"));
+        EquipmentSlot where = switch (slot) {
+            case "hand" -> EquipmentSlot.MAINHAND;
+            case "offhand" -> EquipmentSlot.OFFHAND;
+            case "head" -> EquipmentSlot.HEAD;
+            case "chest" -> EquipmentSlot.CHEST;
+            case "legs" -> EquipmentSlot.LEGS;
+            case "feet" -> EquipmentSlot.FEET;
+            default -> throw new Problem("the slot is hand, offhand, head, chest, legs or feet");
+        };
+        ItemStack before = p.getItemBySlot(where).copy();
+        p.setItemSlot(where, items.isEmpty() ? ItemStack.EMPTY : items.get(0));
+        if (!before.isEmpty()) {
+            p.getInventory().add(before);
+            if (!before.isEmpty()) {
+                p.level().addFreshEntity(new ItemEntity(p.level(), p.getX(), p.getY(), p.getZ(), before));
+            }
+        }
+    }
+
+    private void particle(ServerPlayer p, Map<String, Object> v) {
+        String name = ModuleText.plain(v.get("particle")).toLowerCase(Locale.ROOT).trim();
+        if (known(Registries.PARTICLE_TYPE, name) == null) {
+            throw new Problem("the particle '" + name + "' does not exist");
+        }
+        Spot s = v.get("at") == null ? new Spot((ServerLevel) p.level(), p.position().add(0, 1, 0)) : spot(v.get("at"));
+        if (s.level() != p.level()) {
+            return;
+        }
+        String full = bare(name).equals("dust") ? "minecraft:dust{color:[1.0,0.0,0.0],scale:1.0}" : name;
+        String spread = String.format(Locale.ROOT, "%.2f", number(v, "spread", 0.3, 0, 32));
+        silent(server.createCommandSourceStack().withLevel(s.level()), "particle " + full + " " + s.text() + " " + spread + " " + spread + " " + spread + " "
+                + String.format(Locale.ROOT, "%.3f", number(v, "motion", 0, 0, 10)) + " " + (int) number(v, "count", 10, 1, 500) + " force " + p.getUUID());
+    }
+
+    /** The game wants an own id for a bar since 26.1. */
+    private static ServerBossEvent newBar(Component title) {
+        try {
+            java.lang.reflect.Constructor<?> c = ServerBossEvent.class.getConstructors()[0];
+            BossEvent.BossBarColor color = BossEvent.BossBarColor.WHITE;
+            BossEvent.BossBarOverlay overlay = BossEvent.BossBarOverlay.PROGRESS;
+            return (ServerBossEvent) (c.getParameterCount() == 4 ? c.newInstance(UUID.randomUUID(), title, color, overlay) : c.newInstance(title, color, overlay));
+        } catch (ReflectiveOperationException ex) {
+            throw new Problem("'bossbar' does not work on this server");
+        }
+    }
+
+    private void bar(ServerPlayer p, Map<String, Object> v) {
+        String module = String.valueOf(v.containsKey("reset") ? v.get("reset") : v.get("module"));
+        if (!v.containsKey("text")) {
+            bars.entrySet().removeIf(e -> {
+                boolean gone = e.getKey().endsWith("/" + p.getUUID()) && (module.isEmpty() || e.getKey().startsWith(module + "/"));
+                if (gone) {
+                    e.getValue().removeAllPlayers();
+                }
+                return gone;
+            });
+            return;
+        }
+        BossEvent.BossBarColor color = null;
+        for (BossEvent.BossBarColor one : BossEvent.BossBarColor.values()) {
+            color = one.getName().equalsIgnoreCase(ModuleText.plain(v.get("color"))) ? one : color;
+        }
+        if (color == null) {
+            throw new Problem("the colour of the bar is pink, blue, red, green, yellow, purple or white");
+        }
+        Component title = component(String.valueOf(v.get("text")));
+        ServerBossEvent bar = bars.computeIfAbsent(module + "/" + p.getUUID(), k -> newBar(title));
+        bar.setName(title);
+        bar.setColor(color);
+        bar.setProgress((float) (number(v, "progress", 100, 0, 100) / 100));
+        bar.addPlayer(p);
     }
 
     private void toViewers(ServerPlayer about, Packet<?> packet) {
@@ -1420,6 +1922,15 @@ public final class ModModulePlatform implements ModulePlatform {
         menus.remove(id);
         seen.remove(id);
         teleports.remove(id);
+        hits.remove(id);
+        clicked.remove(id);
+        bars.entrySet().removeIf(e -> {
+            if (e.getKey().endsWith("/" + id)) {
+                e.getValue().removeAllPlayers();
+                return true;
+            }
+            return false;
+        });
     }
 
     private boolean said(ServerPlayer p, String text) {
