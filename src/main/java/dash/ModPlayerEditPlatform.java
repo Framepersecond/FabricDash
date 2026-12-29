@@ -178,7 +178,7 @@ final class ModPlayerEditPlatform implements PlayerEditPlatform {
     }
 
     /** The game's own /give parser with the registries of the running server; amount 1, air refused. */
-    private ItemStack parse(String spec) {
+    ItemStack parse(String spec) {
         try {
             CommandBuildContext context = CommandBuildContext.simple(server.registryAccess(), server.getWorldData().enabledFeatures());
             StringReader reader = new StringReader(spec);

@@ -3,6 +3,14 @@
   "package": "dash.mixin",
   "compatibilityLevel": "JAVA_${java_version}",
   "mixins": [
+    "ModuleItemMixin",
+    "ModuleListMixin",
+    "ModuleLivingMixin",
+    "ModuleNamesMixin",
+    "ModulePlayerListMixin",
+    "ModuleServerMixin",
+    "ModuleServerPlayerMixin",
+    "ModuleTeleportMixin",
     "ScreenHandlerGuardianMixin"
   ],
   "injectors": {

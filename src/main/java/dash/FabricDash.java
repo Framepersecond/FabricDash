@@ -117,6 +117,7 @@ public class FabricDash implements DedicatedServerModInitializer {
         ServerLifecycleEvents.SERVER_STARTED.register(this::onServerStarted);
         ServerLifecycleEvents.SERVER_STOPPING.register(this::onServerStopping);
         ServerTickEvents.END_SERVER_TICK.register(FreezeManager::handleTick);
+        ServerTickEvents.END_SERVER_TICK.register(minecraftServer -> ModModulePlatform.serverTick());
         GuardianFabricEvents.register();
         ServerPlayConnectionEvents.JOIN.register((handler, sender, minecraftServer) -> {
             if (playerDataManager != null) {
@@ -131,18 +132,16 @@ public class FabricDash implements DedicatedServerModInitializer {
         // refused and the censored text is sent as a server line instead.
         net.fabricmc.fabric.api.message.v1.ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
             ModChatModeration moderation = ModOperations.chatModeration();
-            if (moderation == null) {
-                return true;
-            }
             String text = message.signedContent();
-            dash.chatmod.ChatEngine.Verdict verdict = moderation.check(sender, text, false);
-            if (verdict == null) {
-                return true;
-            }
-            if (!verdict.allowed()) {
+            dash.chatmod.ChatEngine.Verdict verdict = moderation == null ? null : moderation.check(sender, text, false);
+            if (verdict != null && !verdict.allowed()) {
                 return false;
             }
-            if (verdict.changed(text)) {
+            boolean changed = verdict != null && verdict.changed(text);
+            if (ModModulePlatform.chat(sender, changed ? verdict.text() : text)) {
+                return false;
+            }
+            if (changed) {
                 moderation.rebroadcast(sender, verdict.text());
                 return false;
             }
@@ -240,6 +239,7 @@ public class FabricDash implements DedicatedServerModInitializer {
         statsCollector = new StatsCollector();
         statsCollector.start();
 
+        dash.modules.ModulesModule.platform(tick -> new ModModulePlatform(minecraftServer, tick));
         webServer = new AdminWebServer(minecraftServer, webPort);
         webServer.start();
         // The Autopilot is optional: if it cannot start, the panel keeps running (the endpoints then answer 503).
