@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/version-5.3.0-e6a0ba?style=flat-square&labelColor=1a2a2e" alt="version 5.3.0">
+<img src="https://img.shields.io/badge/version-5.4.0-e6a0ba?style=flat-square&labelColor=1a2a2e" alt="version 5.4.0">
 <img src="https://img.shields.io/badge/loader-Fabric-e6a0ba?style=flat-square&labelColor=1a2a2e" alt="loader Fabric">
 <img src="https://img.shields.io/badge/Minecraft-1.21%20to%2026.4.1-857f7a?style=flat-square&labelColor=1a2a2e" alt="Minecraft 1.21 to 26.4.1">
 <img src="https://img.shields.io/badge/Java-21%20%7C%2025-857f7a?style=flat-square&labelColor=1a2a2e" alt="Java 21 | 25">
@@ -38,7 +38,7 @@ FabricDash is [Dash](https://github.com/Framepersecond/Dash) for Fabric: a web p
 **23 modules** live inside Dash: vanish, homes, warps, kits, money, a shop, a sidebar and more. All are off until you want them. One click switches one on, without a restart.
 
 - **Try it alone first.** Test a module with a few players before everyone gets it.
-- **Build your own** with clicks instead of code, and share it as a small file.
+- **Build your own** with clicks instead of code, and share it as a small file. **Trails** shows it as cards and lines, or use blocks like in Scratch.
 - **One balance on all your servers**, together with NeoDash.
 
 ![Module cards with switches: Vanish, Freeze, Fly and Speed, Staff Chat, Spawn, Homes and Warps.](https://raw.githubusercontent.com/Framepersecond/Dash/main/docs/images/modules.png)
@@ -46,6 +46,8 @@ FabricDash is [Dash](https://github.com/Framepersecond/Dash) for Fabric: a web p
 <details>
 <summary>See how a module is built</summary>
 <br>
+
+![Trails: a chat quiz as cards joined by lines, with a green Yes and a red No branch.](https://raw.githubusercontent.com/Framepersecond/Dash/main/docs/images/module-trails.png)
 
 ![The builder: when a new player joins for the first time, then show a text, give items and send a message.](https://raw.githubusercontent.com/Framepersecond/Dash/main/docs/images/module-builder.png)
 
@@ -123,7 +125,7 @@ A server is the people on it. Open a player to see their sessions, notes and pun
 
 ## Plant it
 
-1. Take the file for your **exact Minecraft version** from the [releases](https://github.com/Framepersecond/FabricDash/releases), for example `fabricdash-mc26.3-5.3.0.jar`, and put it into the `mods` folder, together with [Fabric API](https://modrinth.com/mod/fabric-api).
+1. Take the file for your **exact Minecraft version** from the [releases](https://github.com/Framepersecond/FabricDash/releases), for example `fabricdash-mc26.3-5.4.0.jar`, and put it into the `mods` folder, together with [Fabric API](https://modrinth.com/mod/fabric-api).
 2. Restart the server once.
 3. Run **`/dash register`** as an operator and open the link.
 
@@ -140,9 +142,9 @@ Configuration is in `config/fabricdash/config.yml`, and the web port is `8080`. 
 <br>
 
 - Minecraft 1.21 through 1.21.11 with the matching `mc1.21.x` artifact and Java 21.
-- Minecraft 26.2 with `fabricdash-mc26.2-5.3.0.jar` and Java 25.
-- Minecraft 26.3 with `fabricdash-mc26.3-5.3.0.jar` and Java 25.
-- Minecraft 26.4 and 26.4.1 with `fabricdash-mc26.4-5.3.0.jar` or `fabricdash-mc26.4.1-5.3.0.jar`, Fabric API 0.170.1+26.4.1 and Java 25.
+- Minecraft 26.2 with `fabricdash-mc26.2-5.4.0.jar` and Java 25.
+- Minecraft 26.3 with `fabricdash-mc26.3-5.4.0.jar` and Java 25.
+- Minecraft 26.4 and 26.4.1 with `fabricdash-mc26.4-5.4.0.jar` or `fabricdash-mc26.4.1-5.4.0.jar`, Fabric API 0.170.1+26.4.1 and Java 25.
 - Fabric Loader 0.19.5 or newer.
 
 Build one target with `./gradlew build -Pdash_target=1.21.8`, or build and test the full matrix on Windows with `./build-all-targets.ps1`.
@@ -265,4 +267,4 @@ The whole interface is available in **English, German (Deutsch), Spanish (Españ
 Dash is partnered with **EmeraldHost**, a Minecraft server host. The code **Frxme10** gives you **10% off** your server.
 If Dash saves you time, you can [buy me a coffee](https://buymeacoffee.com/frxme). Thank you!
 
-<p align="center"><sub>FabricDash 5.3.0 · GNU Affero General Public License v3.0 · <a href="https://github.com/Framepersecond/FabricDash/issues">Report an issue</a></sub></p>
+<p align="center"><sub>FabricDash 5.4.0 · GNU Affero General Public License v3.0 · <a href="https://github.com/Framepersecond/FabricDash/issues">Report an issue</a></sub></p>
