@@ -299,5 +299,9 @@
 "Every mod is up to date.":"所有模组都是最新的。",
 "Asks Modrinth and GitHub about every mod. This takes a moment.":"向 Modrinth 和 GitHub 查询每个模组。这需要片刻。",
 "{0} mod updates found.":"发现 {0} 个模组更新。",
-"Updates are verified and backed up before they go live. That happens in the panel.":"更新会经过校验并备份后才上线。这在面板中进行。"
+"Updates are verified and backed up before they go live. That happens in the panel.":"更新会经过校验并备份后才上线。这在面板中进行。",
+"This needs a Dash account that is linked to your Minecraft name.":"这需要一个与你的 Minecraft 名字关联的 Dash 账户。",
+"Your Dash account may not do this.":"你的 Dash 账户没有这项权限。",
+"This is not available right now.":"此功能暂时不可用。",
+"Write on, off or nothing.":"请输入 on、off 或留空。"
 }

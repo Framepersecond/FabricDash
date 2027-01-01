@@ -116,7 +116,7 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public final class ModModulePlatform implements ModulePlatform {
     private static final int SPREAD_TRIES = 16;
-    private static final int[] COLORS = {0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA, 0x555555, 0x5555FF,
+    static final int[] COLORS = {0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA, 0x555555, 0x5555FF,
             0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF};
     /** Commands of the game a module may take the place of; commands of other mods stay theirs. */
     private static final Set<String> GAME = Set.of("advancement", "attribute", "ban", "ban-ip", "banlist", "bossbar", "clear", "clone", "damage", "data", "datapack",
@@ -131,6 +131,11 @@ public final class ModModulePlatform implements ModulePlatform {
     private final MinecraftServer server;
     private final Runnable tick;
     private Listener engine;
+    private ModRanks ranks;
+    private ModFaces faces;
+    /** Someone who is shown anew to one player, at this moment. */
+    private UUID blinks;
+    private UUID blinksFor;
     private int ticks;
     /** The sky changes slowly; until then the weather a module has just made counts. */
     private String sky;
@@ -253,6 +258,9 @@ public final class ModModulePlatform implements ModulePlatform {
 
     public static boolean hidden(UUID player, UUID viewer) {
         ModModulePlatform p = active;
+        if (p != null && player.equals(p.blinks) && viewer.equals(p.blinksFor)) {
+            return true;
+        }
         return p != null && p.vanished.containsKey(player) && p.hiddenFrom.getOrDefault(player, Set.of()).contains(viewer);
     }
 
@@ -440,6 +448,9 @@ public final class ModModulePlatform implements ModulePlatform {
     @Override
     public void start(Listener listener) {
         engine = listener;
+        ranks = new ModRanks(server, listener);
+        faces = new ModFaces(server, listener, ranks, this::anew);
+        ranks.names = faces::name;
         active = this;
     }
 
@@ -452,11 +463,13 @@ public final class ModModulePlatform implements ModulePlatform {
             vanish(id, null);
         }
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            for (String effect : List.of("god", "freeze", "fly", "speed", "sidebar", "tablist", "tabname", "bossbar")) {
+            for (String effect : List.of("god", "freeze", "fly", "speed", "sidebar", "tablist", "tabname", "bossbar", "nick", "skin")) {
                 effect(p.getUUID(), effect, Map.of("reset", ""));
             }
         }
         commands(List.of());
+        faces.stop();
+        ranks.stop();
         active = null;
     }
 
@@ -470,6 +483,7 @@ public final class ModModulePlatform implements ModulePlatform {
             ours.clear();
             replaced.clear();
             commands(wanted);
+            ranks.commands();
         }
         for (ServerPlayer p : new ArrayList<>(server.getPlayerList().getPlayers())) {
             UUID id = p.getUUID();
@@ -501,6 +515,7 @@ public final class ModModulePlatform implements ModulePlatform {
         }
         if (ticks % 20 == 0) {
             vanished.forEach(this::applyVanish);
+            faces.check();
             server.getPlayerList().getPlayers().forEach(this::again);
         }
     }
@@ -599,7 +614,7 @@ public final class ModModulePlatform implements ModulePlatform {
 
     @Override
     public boolean supports(String effect) {
-        return EFFECTS.contains(effect) && (!Set.of("vanish", "tabname").contains(effect) || ModuleHook.class.isAssignableFrom(ServerPlayer.class));
+        return EFFECTS.contains(effect) && (!Set.of("vanish", "tabname", "nick", "skin").contains(effect) || ModuleHook.class.isAssignableFrom(ServerPlayer.class));
     }
 
     private ServerPlayer player(UUID id) {
@@ -617,6 +632,26 @@ public final class ModModulePlatform implements ModulePlatform {
     public UUID find(String name) {
         ServerPlayer p = server.getPlayerList().getPlayerByName(name);
         return p == null ? null : p.getUUID();
+    }
+
+    @Override
+    public void rights() {
+        ranks.commands();
+    }
+
+    @Override
+    public String otherRights() {
+        try {
+            Class.forName("net.luckperms.api.LuckPermsProvider");
+            return "LuckPerms";
+        } catch (ClassNotFoundException | LinkageError ex) {
+            return null;
+        }
+    }
+
+    @Override
+    public List<Known> knownRights() {
+        return ranks.known(GAME, ours);
     }
 
     /** LuckPerms, if it is installed: the only permission tool that is the same on NeoForge and Fabric. */
@@ -654,7 +689,7 @@ public final class ModModulePlatform implements ModulePlatform {
         throw new NoSuchMethodException(method);
     }
 
-    private static String world(Level level) {
+    static String world(Level level) {
         String id = level.dimension().identifier().toString();
         return switch (id) {
             case "minecraft:overworld" -> "world";
@@ -1062,6 +1097,9 @@ public final class ModModulePlatform implements ModulePlatform {
             case "particle" -> particle(p, v);
             case "bossbar" -> bar(p, v);
             case "sidebar" -> sidebar(p, v);
+            case "nametag" -> ranks.tag(p, v);
+            case "nick" -> faces.nick(p, reset ? null : v);
+            case "skin" -> faces.skin(p, reset ? null : v);
             case "tablist" -> {
                 if (reset && !has("tablist", id)) {
                     return;
@@ -1801,6 +1839,25 @@ public final class ModModulePlatform implements ModulePlatform {
         }
     }
 
+    /** Takes a player away from another one and shows them again, so the other game reads the name and the skin anew. */
+    private void anew(ServerPlayer p, ServerPlayer viewer) {
+        if (hidden(p.getUUID(), viewer.getUUID())) {
+            return;
+        }
+        var chunks = ((ServerLevel) p.level()).getChunkSource();
+        blinks = p.getUUID();
+        blinksFor = viewer.getUUID();
+        try {
+            viewer.connection.send(new ClientboundPlayerInfoRemovePacket(List.of(p.getUUID())));
+            chunks.move(p);
+        } finally {
+            blinks = null;
+            blinksFor = null;
+        }
+        viewer.connection.send(ClientboundPlayerInfoUpdatePacket.createPlayerInitializing(List.of(p)));
+        chunks.move(p);
+    }
+
     private void applyVanish(UUID id, String module) {
         ServerPlayer p = player(id);
         if (p == null) {
@@ -1894,6 +1951,7 @@ public final class ModModulePlatform implements ModulePlatform {
             speed.setBaseValue(0.1);
         }
         vanished.forEach(this::applyVanish);
+        faces.joined(p);
         Map<String, Object> v = values("first", p.getStats().getValue(Stats.CUSTOM.get(Stats.PLAY_TIME)) == 0);
         try {
             engine.event("join", id, v);
@@ -1910,6 +1968,8 @@ public final class ModModulePlatform implements ModulePlatform {
             engine.event("quit", id, values());
         }
         left.remove(id);
+        faces.left(p);
+        ranks.left(p);
         for (String effect : List.of("speed", "god")) {
             effect(id, effect, Map.of("reset", ""));
         }

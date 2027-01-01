@@ -113,7 +113,11 @@ public class SetupNotifier {
     }
 
     private String buildSetupUrl(String code) {
-        return buildSetupUrlStatic(config, code);
+        String neoDash = dash.restart.NeoDashRestart.panelUrl(); // the address the NeoDash that started this server opens the panel with
+        if (neoDash.isEmpty() || !config.getString("panel-url", "").isBlank() || isUsableHost(normalizeHost(config.getString("server-ip", "")))) {
+            return buildSetupUrlStatic(config, code);
+        }
+        return neoDash + "/setup" + (code == null || code.isBlank() ? "" : "?code=" + code);
     }
 
     public static String buildSetupUrlStatic(FabricConfig config, String code) {

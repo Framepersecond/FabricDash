@@ -62,6 +62,16 @@ final class ModCommandTree {
         return ModCommandNodes.suggest(player == null ? null : arguments -> handler.complete(player, arguments), builder);
     }
 
+    /** Every tree of commands. */
+    static List<CommandNode<?>> roots(MinecraftServer server) {
+        return List.of(server.getCommands().getDispatcher().getRoot());
+    }
+
+    /** The player behind the source of a command, or null. */
+    static ServerPlayer player(Object source) {
+        return source instanceof CommandSourceStack s && s.getEntity() instanceof ServerPlayer p ? p : null;
+    }
+
     private static UUID id(CommandSourceStack source) {
         return source.getEntity() instanceof ServerPlayer p ? p.getUUID() : null;
     }

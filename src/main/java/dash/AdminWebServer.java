@@ -549,6 +549,17 @@ public class AdminWebServer {
                 WebAuth.UserInfo user = auth.getUsers().get(panelUser);
                 return user == null ? "" : user.role();
             }
+
+            @Override
+            public java.util.List<String> roles() {
+                return new java.util.ArrayList<>(auth.getRoleValues().keySet());
+            }
+
+            @Override
+            public boolean mainAdmin(String panelUser) {
+                WebAuth.UserInfo user = auth.getUsers().get(panelUser);
+                return user != null && user.mainAdmin();
+            }
         });
         dash.cmd.PanelBridge.alerts(() -> {
             AutopilotHost host = autopilot;

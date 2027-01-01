@@ -80,6 +80,17 @@ final class ModCommandTree {
         return List.of(root(ParseBox.fromFullTree(own)).getChild(name), show);
     }
 
+    /** Every tree of commands. */
+    static List<CommandNode<?>> roots(MinecraftServer server) {
+        return List.of(root(server.getCommands().parseBox()), root(server.getCommands().suggestionBox()));
+    }
+
+    /** The player behind the source of a command, or null. */
+    static ServerPlayer player(Object source) {
+        return source instanceof CommandSourceStack s && s.getEntity() instanceof ServerPlayer p ? p
+                : source instanceof SuggestionContext c && c.entity() instanceof ServerPlayer q ? q : null;
+    }
+
     private static UUID id(CommandSourceStack source) {
         return source.getEntity() instanceof ServerPlayer p ? p.getUUID() : null;
     }

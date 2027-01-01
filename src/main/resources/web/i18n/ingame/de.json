@@ -9,5 +9,9 @@
 "Every mod is up to date.":"Alle Mods sind aktuell.",
 "Asks Modrinth and GitHub about every mod. This takes a moment.":"Fragt Modrinth und GitHub nach jedem Mod. Das dauert einen Moment.",
 "{0} mod updates found.":"{0} Mod-Updates gefunden.",
-"Updates are verified and backed up before they go live. That happens in the panel.":"Updates werden geprüft und gesichert, bevor sie live gehen. Das passiert im Panel."
+"Updates are verified and backed up before they go live. That happens in the panel.":"Updates werden geprüft und gesichert, bevor sie live gehen. Das passiert im Panel.",
+"This needs a Dash account that is linked to your Minecraft name.":"Dafür brauchst du ein Dash-Konto, das mit deinem Minecraft-Namen verknüpft ist.",
+"Your Dash account may not do this.":"Dein Dash-Konto darf das nicht.",
+"This is not available right now.":"Das ist gerade nicht verfügbar.",
+"Write on, off or nothing.":"Schreib on, off oder nichts."
 }
